@@ -1,0 +1,197 @@
+"""Conversational RAG: conversation memory + retrieval + generation + persistence."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ancora.config import get_settings
+from ancora.db.models import Collection, Conversation, Message
+from ancora.log import get_logger
+from ancora.services import queue
+from ancora.services.llm import ChatTurn, get_generator
+from ancora.services.retrieval import retrieve
+
+log = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class ChatRequest:
+    message: str
+    conversation_id: uuid.UUID | None = None
+    external_id: str | None = None
+    channel: str = "api"
+    top_k: int | None = None
+
+
+@dataclass(slots=True)
+class ChatEvent:
+    type: str  # conversation | sources | delta | done | error
+    data: dict[str, Any]
+
+
+class ConversationNotFoundError(Exception):
+    pass
+
+
+async def get_or_create_conversation(
+    session: AsyncSession, collection: Collection, req: ChatRequest
+) -> Conversation:
+    if req.conversation_id:
+        conv = await session.get(Conversation, req.conversation_id)
+        if conv is None or conv.collection_id != collection.id:
+            raise ConversationNotFoundError
+        return conv
+    if req.external_id:
+        conv = await session.scalar(
+            select(Conversation).where(
+                Conversation.collection_id == collection.id,
+                Conversation.external_id == req.external_id,
+            )
+        )
+        if conv:
+            return conv
+    conv = Conversation(
+        collection_id=collection.id,
+        external_id=req.external_id,
+        channel=req.channel,
+        title=req.message.strip().replace("\n", " ")[:80] or "New conversation",
+    )
+    session.add(conv)
+    await session.flush()
+    return conv
+
+
+async def load_history(session: AsyncSession, conversation_id: uuid.UUID, turns: int) -> list[ChatTurn]:
+    if turns <= 0:
+        return []
+    rows = list(
+        await session.scalars(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at.desc())
+            .limit(turns)
+        )
+    )
+    history = [ChatTurn(m.role, m.content) for m in reversed(rows)]
+    while history and history[0].role != "user":  # the API expects a user turn first
+        history.pop(0)
+    return history
+
+
+def retrieval_query(question: str, history: list[ChatTurn]) -> str:
+    """Short follow-ups ("and the blue one?", "how much is it?") carry little meaning on
+    their own, so the previous user question is added to the search query."""
+    previous = [t.content for t in history if t.role == "user"]
+    if previous and len(question.split()) < 8:
+        return f"{previous[-1]}\n{question}"
+    return question
+
+
+async def answer(session: AsyncSession, collection: Collection, req: ChatRequest) -> AsyncIterator[ChatEvent]:
+    settings = get_settings()
+    started = time.perf_counter()
+
+    conversation = await get_or_create_conversation(session, collection, req)
+    history = await load_history(session, conversation.id, settings.history_turns)
+
+    user_message = Message(conversation_id=conversation.id, role="user", content=req.message)
+    session.add(user_message)
+    await session.commit()
+
+    yield ChatEvent(
+        "conversation",
+        {"conversation_id": str(conversation.id), "user_message_id": str(user_message.id)},
+    )
+
+    top_k = req.top_k or int(collection.settings.get("top_k") or settings.top_k)
+    min_relevance = collection.settings.get("min_relevance")
+    result = await retrieve(
+        session,
+        collection.id,
+        retrieval_query(req.message, history),
+        top_k=top_k,
+        min_relevance=float(min_relevance) if min_relevance is not None else None,
+    )
+    sources = [c.to_source() for c in result.chunks]
+    yield ChatEvent("sources", {"sources": sources, "timings_ms": result.timings_ms})
+
+    text_parts: list[str] = []
+    usage: dict[str, Any] = {}
+    error: dict[str, Any] | None = None
+
+    if not result.chunks:
+        text_parts.append(settings.no_answer_message)
+        yield ChatEvent("delta", {"text": settings.no_answer_message})
+        usage = {"model": None, "reason": "no_relevant_content"}
+    else:
+        generator = get_generator()
+        first_token_at: float | None = None
+        async for event in generator.stream(
+            question=req.message,
+            chunks=result.chunks,
+            history=history,
+            instructions=collection.instructions,
+        ):
+            if event.type == "delta":
+                if first_token_at is None:
+                    first_token_at = time.perf_counter()
+                text_parts.append(event.text)
+                yield ChatEvent("delta", {"text": event.text})
+            elif event.type == "done":
+                usage = event.data
+            elif event.type == "error":
+                error = event.data
+        if first_token_at is not None:
+            usage["ttft_ms"] = int((first_token_at - started) * 1000)
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    content = "".join(text_parts)
+
+    if error and not content:
+        yield ChatEvent("error", error)
+        return
+
+    assistant = Message(
+        conversation_id=conversation.id,
+        role="assistant",
+        content=content,
+        sources=sources,
+        usage={**usage, "retrieval_ms": result.timings_ms},
+        latency_ms=latency_ms,
+    )
+    session.add(assistant)
+    conversation.updated_at = func.now()  # bump for "recent conversations"
+    await session.commit()
+
+    done = {
+        "message_id": str(assistant.id),
+        "conversation_id": str(conversation.id),
+        "latency_ms": latency_ms,
+        "usage": usage,
+    }
+    if error:
+        done["warning"] = error
+    yield ChatEvent("done", done)
+
+    try:
+        await queue.emit_webhook(
+            "message.created",
+            {
+                "collection_id": str(collection.id),
+                "conversation_id": str(conversation.id),
+                "external_id": conversation.external_id,
+                "channel": conversation.channel,
+                "question": req.message,
+                "answer": content,
+                "message_id": str(assistant.id),
+            },
+        )
+    except Exception:  # webhooks must never break the chat
+        log.exception("webhook.enqueue_failed")

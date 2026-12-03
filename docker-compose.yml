@@ -1,0 +1,97 @@
+name: ancora
+
+x-backend: &backend
+  build:
+    context: ./backend
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    ANCORA_DATABASE_URL: postgresql+asyncpg://ancora:ancora@postgres:5432/ancora
+    ANCORA_REDIS_URL: redis://redis:6379/0
+    ANCORA_STORAGE_DIR: /data/uploads
+    ANCORA_MODEL_CACHE_DIR: /data/models
+    ANCORA_LOG_JSON: "true"
+  volumes:
+    - ancora-data:/data
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ancora
+      POSTGRES_PASSWORD: ancora
+      POSTGRES_DB: ancora
+    ports:
+      - "${ANCORA_PG_PORT:-5433}:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ancora -d ancora"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${ANCORA_REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  api:
+    <<: *backend
+    command: ["uvicorn", "ancora.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers"]
+    ports:
+      - "${ANCORA_API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    profiles: ["app"]
+
+  worker:
+    <<: *backend
+    command: ["arq", "ancora.worker.main.WorkerSettings"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    profiles: ["app"]
+
+  web:
+    build:
+      context: ./web
+    ports:
+      - "${ANCORA_WEB_PORT:-8080}:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+    profiles: ["app"]
+
+volumes:
+  pg-data:
+  redis-data:
+  ancora-data:
