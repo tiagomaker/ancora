@@ -1,6 +1,7 @@
 name: ancora
 
 x-backend: &backend
+  image: ancora-backend:local
   build:
     context: ./backend
   env_file:

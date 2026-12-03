@@ -1,0 +1,155 @@
+@import '@fontsource-variable/schibsted-grotesk';
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif;
+
+  /* Fathom: the deep water the app sits in. */
+  --color-fathom-950: #081b27;
+  --color-fathom-900: #0e2a3b;
+  --color-fathom-800: #163a50;
+  --color-fathom-700: #24506b;
+  --color-fathom-300: #9db7c6;
+  --color-fathom-100: #dde8ee;
+
+  /* Chart: the cool working surface. */
+  --color-chart: #f7f8f6;
+  --color-line: #d9dedc;
+  --color-ink: #13222b;
+  --color-muted: #5b6b73;
+
+  /* Buoy: the one signal colour - progress, focus, primary action. */
+  --color-buoy: #f2b705;
+  --color-buoy-600: #d29c00;
+  --color-buoy-100: #fdf1c7;
+
+  --color-kelp: #2f7d6d;
+  --color-kelp-100: #dcefe9;
+  --color-rust: #b5462f;
+  --color-rust-100: #f6e1dc;
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+}
+
+@layer base {
+  html {
+    font-feature-settings: 'tnum' 0;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply bg-chart text-ink;
+    font-size: 15px;
+    line-height: 1.55;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-buoy);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@utility btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] px-3.5 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+@utility btn-primary {
+    @apply btn bg-fathom-900 text-white hover:bg-fathom-800;
+}
+
+@utility btn-signal {
+    @apply btn bg-buoy text-fathom-950 hover:bg-buoy-600;
+}
+
+@utility btn-quiet {
+    @apply btn text-muted hover:bg-fathom-100/60 hover:text-ink;
+}
+
+@utility btn-danger {
+    @apply btn text-rust hover:bg-rust-100;
+}
+
+@utility field {
+    @apply w-full rounded-[var(--radius-control)] border border-line bg-white px-3 py-2 text-sm text-ink placeholder:text-muted/70 focus:border-fathom-700 focus:outline-none focus:ring-2 focus:ring-buoy/40;
+}
+
+@utility label {
+    @apply mb-1.5 block text-sm font-medium text-ink;
+}
+
+@utility hint {
+    @apply mt-1 text-[13px] text-muted;
+}
+
+/* Indeterminate sweep used while a file waits in the queue. */
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+.animate-sweep {
+  animation: sweep 1.4s ease-in-out infinite;
+}
+.typing-dot {
+  animation: blink 1.2s infinite;
+}
+.typing-dot:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.typing-dot:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Answers rendered from markdown. */
+.prose-answer p {
+  margin: 0 0 0.6em;
+}
+.prose-answer p:last-child {
+  margin-bottom: 0;
+}
+.prose-answer ul,
+.prose-answer ol {
+  margin: 0.3em 0 0.6em 1.2em;
+}
+.prose-answer ul {
+  list-style: disc;
+}
+.prose-answer ol {
+  list-style: decimal;
+}
+.prose-answer li {
+  margin: 0.15em 0;
+}
+.prose-answer strong {
+  font-weight: 650;
+}
+.prose-answer a {
+  text-decoration: underline;
+}
+.prose-answer code {
+  font-size: 0.9em;
+  background: var(--color-fathom-100);
+  padding: 0 0.3em;
+  border-radius: 3px;
+}
