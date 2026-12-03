@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, computed_field
+from pydantic import AliasChoices, Field, SecretStr, computed_field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,7 +44,9 @@ class Settings(BaseSettings):
     job_max_tries: int = 3
 
     # --- Embeddings ------------------------------------------------------------------------
-    embedding_provider: Literal["fastembed", "voyage", "fake"] = "fastembed"
+    # fastembed runs locally; voyage and openai use the API keys set below.
+    embedding_provider: Literal["fastembed", "openai", "voyage", "fake"] = "fastembed"
+    # For openai use e.g. text-embedding-3-large (shortened to embedding_dim).
     embedding_model: str = "intfloat/multilingual-e5-large"
     embedding_dim: int = 1024
     # Prefixes some models were trained with (E5 family). Empty means "auto-detect".
@@ -61,19 +63,50 @@ class Settings(BaseSettings):
     min_relevance: float = 0.0  # drop chunks below this (reranker or cosine) score
 
     # --- Generation ------------------------------------------------------------------------
-    llm_provider: Literal["anthropic", "extractive"] = "anthropic"
-    # Read without the ANCORA_ prefix. When empty, the SDK falls back to its own credential
-    # chain (ANTHROPIC_AUTH_TOKEN, an `ant auth login` profile...).
-    anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
-    llm_model: str = "claude-opus-5-5"
-    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    # Default provider for answers. Each knowledge base can override provider and model.
+    # Providers authenticate only with the API keys below; nothing else is read.
+    llm_provider: Literal["anthropic", "openai", "extractive"] = "anthropic"
     llm_max_tokens: int = 16000
-    llm_server_fallback: bool = True  # re-run declined requests on a fallback model
+
+    # Anthropic (Claude). Key read from ANCORA_ANTHROPIC_API_KEY or ANTHROPIC_API_KEY.
+    anthropic_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("ANCORA_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")
+    )
+    anthropic_model: str = "claude-opus-5-5"
+    anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    anthropic_server_fallback: bool = True  # re-run declined requests on a fallback model
+
+    # OpenAI, or any OpenAI-compatible server via openai_base_url (Azure, OpenRouter, vLLM,
+    # Ollama...). Key read from ANCORA_OPENAI_API_KEY or OPENAI_API_KEY.
+    openai_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("ANCORA_OPENAI_API_KEY", "OPENAI_API_KEY")
+    )
+    openai_base_url: str | None = None
+    openai_model: str = "gpt-6.2-sol"
+    # Sent as reasoning_effort; leave empty for models/servers that don't accept it.
+    openai_reasoning_effort: str | None = "low"
+
     history_turns: int = 6  # previous messages sent with each question
     no_answer_message: str = (
         "I couldn't find that in the documents available to me. "
         "Could you rephrase the question or give more detail?"
     )
+
+    @field_validator(
+        "anthropic_api_key",
+        "openai_api_key",
+        "voyage_api_key",
+        "openai_base_url",
+        "openai_reasoning_effort",
+        mode="before",
+    )
+    @classmethod
+    def _blank_is_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    def secret(self, name: str) -> str | None:
+        value = getattr(self, name)
+        return value.get_secret_value() if value else None
 
     @computed_field  # type: ignore[prop-decorator]
     @property

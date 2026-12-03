@@ -16,6 +16,7 @@ dependencies = [
     "fastapi>=0.165.1",
     "fastembed>=0.9.1",
     "httpx>=0.29.0",
+    "openai>=3.63.0",
     "orjson>=3.13.0",
     "pgvector>=0.5.1",
     "prometheus-client>=0.26.0",

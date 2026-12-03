@@ -66,13 +66,13 @@ class VoyageProvider:
     URL = "https://api.voyageai.com/v1/embeddings"
 
     def __init__(self, settings: Settings) -> None:
-        if settings.voyage_api_key is None:
+        if not settings.secret("voyage_api_key"):
             raise RuntimeError("ANCORA_VOYAGE_API_KEY is required for the voyage provider")
         self.settings = settings
         self.dim = settings.embedding_dim
         self._client = httpx.AsyncClient(
             timeout=60,
-            headers={"Authorization": f"Bearer {settings.voyage_api_key.get_secret_value()}"},
+            headers={"Authorization": f"Bearer {settings.secret('voyage_api_key')}"},
         )
 
     async def _embed(self, texts: list[str], input_type: str) -> list[list[float]]:
@@ -94,6 +94,33 @@ class VoyageProvider:
 
     async def embed_query(self, text: str) -> list[float]:
         return (await self._embed([text], "query"))[0]
+
+
+class OpenAIEmbeddingProvider:
+    """OpenAI embeddings (text-embedding-3-*), shortened to ANCORA_EMBEDDING_DIM so they fit
+    the same vector column as the local model."""
+
+    def __init__(self, settings: Settings) -> None:
+        import openai
+
+        key = settings.secret("openai_api_key")
+        if not key:
+            raise RuntimeError("OPENAI_API_KEY is required for the openai embedding provider")
+        self.settings = settings
+        self.dim = settings.embedding_dim
+        self._client = openai.AsyncOpenAI(api_key=key, base_url=settings.openai_base_url)
+
+    async def _embed(self, texts: list[str]) -> list[list[float]]:
+        response = await self._client.embeddings.create(
+            model=self.settings.embedding_model, input=texts, dimensions=self.dim
+        )
+        return [item.embedding for item in sorted(response.data, key=lambda d: d.index)]
+
+    async def embed_passages(self, texts: list[str]) -> list[list[float]]:
+        return await self._embed(texts)
+
+    async def embed_query(self, text: str) -> list[float]:
+        return (await self._embed([text]))[0]
 
 
 class FakeEmbeddingProvider:
@@ -122,6 +149,8 @@ def get_embedder() -> EmbeddingProvider:
     settings = get_settings()
     if settings.embedding_provider == "voyage":
         return VoyageProvider(settings)
+    if settings.embedding_provider == "openai":
+        return OpenAIEmbeddingProvider(settings)
     if settings.embedding_provider == "fake":
         return FakeEmbeddingProvider(settings)
     return FastEmbedProvider(settings)

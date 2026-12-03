@@ -1,8 +1,8 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Field, Spinner, useToast } from '../components/ui'
-import { api, type Collection } from '../lib/api'
+import { api, PROVIDER_LABELS, type Collection, type Provider, type ServerInfo } from '../lib/api'
 import { useCollection } from './CollectionLayout'
 
 export function SettingsPage() {
@@ -15,6 +15,12 @@ export function SettingsPage() {
   const [instructions, setInstructions] = useState(collection.instructions)
   const [topK, setTopK] = useState(String(collection.settings.top_k ?? ''))
   const [confirmName, setConfirmName] = useState('')
+  const [provider, setProvider] = useState<Provider | ''>(collection.settings.llm_provider ?? '')
+  const [model, setModel] = useState(collection.settings.llm_model ?? '')
+  const info = useQuery({ queryKey: ['server-info'], queryFn: () => api<ServerInfo>('/v1/info') })
+  const providers = info.data?.llm.providers
+  const effective = (provider || info.data?.llm.default_provider) as Provider | undefined
+  const effectiveStatus = effective && providers?.[effective]
 
   const save = useMutation({
     mutationFn: () =>
@@ -24,7 +30,8 @@ export function SettingsPage() {
           name,
           description,
           instructions,
-          settings: topK ? { top_k: Number(topK) } : {},
+          // An empty string clears an override and returns to the server default.
+          settings: { ...(topK ? { top_k: Number(topK) } : {}), llm_provider: provider, llm_model: provider === 'extractive' ? '' : model.trim() },
         }),
       }),
     onSuccess: () => {
@@ -66,6 +73,39 @@ export function SettingsPage() {
         >
           <textarea className="field min-h-36" value={instructions} onChange={(e) => setInstructions(e.target.value)} />
         </Field>
+        <fieldset className="space-y-3 rounded-[var(--radius-panel)] border border-line bg-white p-4">
+          <legend className="px-1 text-sm font-medium">AI that writes the answers</legend>
+          <Field label="Provider" hint="Each provider uses only the API key set on the server; nothing is stored in the browser.">
+            <select className="field" value={provider} onChange={(e) => setProvider(e.target.value as Provider | '')}>
+              <option value="">
+                Server default{info.data ? ` (${PROVIDER_LABELS[info.data.llm.default_provider]})` : ''}
+              </option>
+              {providers &&
+                (Object.keys(providers) as Provider[]).map((p) => (
+                  <option key={p} value={p} disabled={!providers[p].configured}>
+                    {PROVIDER_LABELS[p]}
+                    {!providers[p].configured ? ' — no API key on the server' : ''}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          {effective !== 'extractive' && (
+            <Field label="Model" hint="Leave empty to use the provider's default.">
+              <input
+                className="field"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder={effectiveStatus ? effectiveStatus.default_model : ''}
+              />
+            </Field>
+          )}
+          {effectiveStatus && !effectiveStatus.configured && (
+            <p className="rounded-[var(--radius-control)] bg-buoy-100 px-3 py-2 text-sm">
+              {PROVIDER_LABELS[effective!]} has no API key on the server, so questions will fail. Set{' '}
+              <code>{effective === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'}</code> in the server's <code>.env</code> and restart.
+            </p>
+          )}
+        </fieldset>
         <Field label="Passages per answer" hint="How many of the best-matching passages the assistant reads. More helps broad questions; fewer is faster. Default 8.">
           <input className="field w-28" type="number" min={1} max={50} value={topK} onChange={(e) => setTopK(e.target.value)} placeholder="8" />
         </Field>

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { BookOpen, Library, LogOut, Plug, Plus } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
-import { api, type Collection, type ServerInfo } from '../lib/api'
+import { api, PROVIDER_LABELS, type Collection, type ServerInfo } from '../lib/api'
 import { Skeleton } from './ui'
 
 export function Logo({ dark }: { dark?: boolean }) {
@@ -15,6 +15,18 @@ export function Logo({ dark }: { dark?: boolean }) {
       </svg>
       Ancora
     </span>
+  )
+}
+
+function ServerFooter({ info }: { info: ServerInfo }) {
+  const provider = info.llm.default_provider
+  const status = info.llm.providers[provider]
+  return (
+    <p className="mt-3 px-2.5 text-[12px] text-fathom-300/70" title={`Embeddings: ${info.embeddings.model}`}>
+      v{info.version}, answers by{' '}
+      {provider === 'extractive' ? 'offline mode' : status.default_model}
+      {!status.configured && <span className="block text-buoy">No API key set for {PROVIDER_LABELS[provider]}</span>}
+    </p>
   )
 }
 
@@ -72,11 +84,7 @@ export function Sidebar({ info, onSignOut }: { info?: ServerInfo; onSignOut: () 
           <LogOut className="size-4" /> Sign out
         </button>
       </div>
-      {info && (
-        <p className="mt-3 truncate px-2.5 text-[12px] text-fathom-300/60" title={`${info.llm.model} · ${info.embeddings.model}`}>
-          v{info.version} · {info.llm.provider === 'anthropic' ? info.llm.model : 'offline answers'}
-        </p>
-      )}
+      {info && <ServerFooter info={info} />}
     </aside>
   )
 }

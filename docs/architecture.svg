@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-labelledby="title desc">
+  <title id="title">Ancora architecture</title>
+  <desc id="desc">Browsers reach the API through nginx; bots call the API directly. The API answers questions with hybrid search in Postgres and an AI provider (Anthropic or OpenAI), and queues uploads in Redis. A worker parses, chunks and embeds documents into Postgres, publishes progress through Redis back to the browser, and sends signed webhooks.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#24506B"/>
+    </marker>
+    <marker id="arrow-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#C99A00"/>
+    </marker>
+    <style>
+      text { font-family: 'Schibsted Grotesk', 'Segoe UI', Helvetica, Arial, sans-serif; fill: #13222B; }
+      .h { font-size: 17px; font-weight: 700; }
+      .s { font-size: 13px; fill: #5B6B73; }
+      .item { font-size: 13.5px; fill: #DDE8EE; }
+      .label { font-size: 12.5px; fill: #24506B; font-weight: 600; }
+      .box { fill: #FFFFFF; stroke: #D9DEDC; stroke-width: 1.5; }
+      .flow { stroke: #24506B; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+      .live { stroke: #C99A00; stroke-width: 1.8; fill: none; stroke-dasharray: 6 4; marker-end: url(#arrow-gold); }
+      .gold { fill: #9A7600; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="700" fill="#F7F8F6"/>
+
+  <!-- Clients -->
+  <rect class="box" x="40" y="96" width="220" height="104" rx="10"/>
+  <text class="h" x="60" y="130">Web app</text>
+  <text class="s" x="60" y="152">Upload, chat, review</text>
+  <text class="s" x="60" y="172">conversations, manage keys</text>
+
+  <rect class="box" x="40" y="246" width="220" height="124" rx="10"/>
+  <text class="h" x="60" y="280">Bots &amp; integrations</text>
+  <text class="s" x="60" y="302">WhatsApp bots, helpdesks,</text>
+  <text class="s" x="60" y="322">internal tools, your own app</text>
+  <text class="s" x="60" y="350">Memory per external_id</text>
+
+  <!-- nginx -->
+  <rect class="box" x="330" y="96" width="140" height="104" rx="10"/>
+  <text class="h" x="350" y="130">nginx</text>
+  <text class="s" x="350" y="152">Static app</text>
+  <text class="s" x="350" y="172">/api proxy</text>
+
+  <!-- API (the hub) -->
+  <rect x="540" y="70" width="290" height="290" rx="12" fill="#0E2A3B"/>
+  <text class="h" x="564" y="106" style="fill:#FFFFFF">API</text>
+  <text x="608" y="106" style="font-size:13px; fill:#9DB7C6">FastAPI, async</text>
+  <line x1="564" y1="122" x2="806" y2="122" stroke="#24506B"/>
+  <text class="item" x="564" y="150">Chat: streamed (SSE) or JSON</text>
+  <text class="item" x="564" y="178">Hybrid search + reranking</text>
+  <text class="item" x="564" y="206">Uploads, returned at once</text>
+  <text class="item" x="564" y="234">Live progress events (SSE)</text>
+  <text class="item" x="564" y="262">Scoped API keys, rate limits</text>
+  <text class="item" x="564" y="290">Conversation memory</text>
+  <rect x="564" y="314" width="242" height="28" rx="6" fill="#163A50"/>
+  <text x="578" y="333" style="font-size:12.5px; fill:#F2B705">Local embedding + reranker models</text>
+
+  <!-- AI provider -->
+  <rect x="910" y="70" width="250" height="136" rx="10" fill="#FDF1C7" stroke="#F2B705" stroke-width="1.5"/>
+  <text class="h" x="930" y="104">AI provider</text>
+  <text x="930" y="132" style="font-size:14px; font-weight:600">Anthropic (Claude)</text>
+  <text class="s" x="930" y="152">or</text>
+  <text x="950" y="152" style="font-size:14px; font-weight:600">OpenAI</text>
+  <text class="s" x="930" y="180">API key only; per knowledge base</text>
+
+  <!-- Redis -->
+  <rect class="box" x="910" y="250" width="250" height="110" rx="10"/>
+  <text class="h" x="930" y="284">Redis</text>
+  <text class="s" x="930" y="306">Job queue (retries, backoff)</text>
+  <text class="s" x="930" y="326">Progress events (pub/sub)</text>
+  <text class="s" x="930" y="346">Rate-limit counters</text>
+
+  <!-- Postgres -->
+  <rect class="box" x="540" y="450" width="290" height="150" rx="10"/>
+  <text class="h" x="564" y="484">Postgres 17 + pgvector</text>
+  <text class="s" x="564" y="508">Knowledge bases and documents</text>
+  <text class="s" x="564" y="530">Passages with vectors (HNSW)</text>
+  <text class="s" x="564" y="552">Full-text index (GIN)</text>
+  <text class="s" x="564" y="574">Conversations, keys, webhooks</text>
+
+  <!-- Worker -->
+  <rect class="box" x="910" y="450" width="250" height="150" rx="10"/>
+  <text class="h" x="930" y="484">Worker</text>
+  <text class="s" x="1002" y="484">arq, async</text>
+  <text class="s" x="930" y="508">1. Read the file</text>
+  <text class="s" x="930" y="530">2. Extract text and page numbers</text>
+  <text class="s" x="930" y="552">3. Split into passages</text>
+  <text class="s" x="930" y="574">4. Embed and index</text>
+
+  <!-- Flows -->
+  <path class="flow" d="M260 134 H326"/>
+  <text class="label" x="268" y="124">HTTPS</text>
+  <path class="live" d="M330 172 H264"/>
+  <text class="label gold" x="272" y="192">live</text>
+
+  <path class="flow" d="M470 134 H536"/>
+  <text class="label" x="484" y="124">/api</text>
+  <path class="live" d="M540 172 H474"/>
+
+  <path class="flow" d="M260 300 H536"/>
+  <text class="label" x="290" y="290">REST + API key</text>
+  <path class="flow" d="M540 336 H264"/>
+  <text class="label" x="290" y="356">answer: JSON or stream</text>
+
+  <path class="flow" d="M830 110 H906"/>
+  <text class="label" x="838" y="100">question +</text>
+  <text class="label" x="838" y="128">passages</text>
+  <path class="flow" d="M910 172 H834"/>
+  <text class="label" x="838" y="192">answer</text>
+
+  <path class="flow" d="M830 280 H906"/>
+  <text class="label" x="840" y="270">enqueue</text>
+  <path class="live" d="M910 330 H834"/>
+  <text class="label gold" x="840" y="350">progress</text>
+
+  <path class="flow" d="M1035 360 V446"/>
+  <text class="label" x="1045" y="408">jobs</text>
+  <path class="live" d="M1110 450 V364"/>
+  <text class="label gold" x="1120" y="408">events</text>
+
+  <path class="flow" d="M685 360 V446"/>
+  <path class="flow" d="M715 450 V364"/>
+  <text class="label" x="725" y="408">hybrid search</text>
+  <text class="label" x="582" y="408">store</text>
+
+  <path class="flow" d="M910 525 H834"/>
+  <text class="label" x="836" y="515">passages</text>
+  <text class="label" x="836" y="545">+ vectors</text>
+
+  <!-- Webhooks -->
+  <path class="flow" d="M1035 600 V650 H150 V374" stroke-dasharray="2 4"/>
+  <text class="label" x="420" y="642">signed webhooks: document.ready, document.failed, message.created</text>
+
+  <!-- Legend -->
+  <line x1="200" y1="460" x2="240" y2="460" stroke="#24506B" stroke-width="1.8"/>
+  <text class="s" x="250" y="465">Request / data</text>
+  <line x1="200" y1="488" x2="240" y2="488" stroke="#C99A00" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <text class="s" x="250" y="493">Live progress to the browser</text>
+  <line x1="200" y1="516" x2="240" y2="516" stroke="#24506B" stroke-width="1.8" stroke-dasharray="2 4"/>
+  <text class="s" x="250" y="521">Notifications to your systems</text>
+</svg>

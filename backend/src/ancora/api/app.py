@@ -21,6 +21,7 @@ from ancora.db.session import get_engine
 from ancora.log import configure_logging, get_logger
 from ancora.services import events, queue
 from ancora.services.embeddings import get_embedder, get_reranker
+from ancora.services.llm import get_generator
 
 log = get_logger(__name__)
 
@@ -53,7 +54,14 @@ async def _warm_models() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_logging()
-    log.info("api.start", version=__version__, env=get_settings().env)
+    settings = get_settings()
+    log.info("api.start", version=__version__, env=settings.env, llm_provider=settings.llm_provider)
+    if not get_generator().configured():
+        log.warning(
+            "llm.not_configured",
+            provider=settings.llm_provider,
+            hint="Set ANTHROPIC_API_KEY or OPENAI_API_KEY (and ANCORA_LLM_PROVIDER) to get written answers.",
+        )
     # Load embedding/reranker models in the background so the first question isn't slow.
     warmup = asyncio.create_task(_warm_models())
     yield

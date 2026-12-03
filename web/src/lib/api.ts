@@ -64,7 +64,7 @@ export interface Collection {
   name: string
   description: string
   instructions: string
-  settings: { top_k?: number; min_relevance?: number }
+  settings: { top_k?: number; min_relevance?: number; llm_provider?: Provider; llm_model?: string }
   created_at: string
   updated_at: string
   stats: CollectionStats
@@ -149,9 +149,23 @@ export interface Webhook {
   created_at: string
 }
 
+export type Provider = 'anthropic' | 'openai' | 'extractive'
+
+export interface ProviderStatus {
+  configured: boolean
+  default_model: string
+  base_url?: string
+}
+
+export const PROVIDER_LABELS: Record<Provider, string> = {
+  anthropic: 'Anthropic (Claude)',
+  openai: 'OpenAI',
+  extractive: 'Offline (shows passages, no AI)',
+}
+
 export interface ServerInfo {
   version: string
-  llm: { provider: string; model: string; effort: string }
+  llm: { default_provider: Provider; providers: Record<Provider, ProviderStatus> }
   embeddings: { provider: string; model: string; dim: number }
   reranker: string | null
   limits: { max_upload_mb: number; rate_limit_per_minute: number }

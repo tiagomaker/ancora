@@ -77,7 +77,7 @@ async def create_collection(body: CollectionCreate, session: SessionDep) -> Coll
         name=body.name,
         description=body.description,
         instructions=body.instructions,
-        settings=body.settings.model_dump(exclude_none=True),
+        settings={k: v for k, v in body.settings.model_dump(exclude_none=True).items() if v != ""},
     )
     session.add(collection)
     await session.commit()
@@ -106,7 +106,8 @@ async def update_collection(
     if body.instructions is not None:
         collection.instructions = body.instructions
     if body.settings is not None:
-        collection.settings = {**collection.settings, **body.settings.model_dump(exclude_none=True)}
+        merged = {**collection.settings, **body.settings.model_dump(exclude_none=True)}
+        collection.settings = {k: v for k, v in merged.items() if v != ""}  # "" clears an override
     await session.commit()
     await session.refresh(collection)
     stats = await _stats(session, [collection.id])

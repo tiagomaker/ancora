@@ -6,7 +6,7 @@ import ReactMarkdown from 'react-markdown'
 import { useNavigate, useParams } from 'react-router-dom'
 import remarkGfm from 'remark-gfm'
 import { Skeleton } from '../components/ui'
-import { api, streamPost, type ConversationDetail, type Source } from '../lib/api'
+import { api, PROVIDER_LABELS, streamPost, type ConversationDetail, type Provider, type ServerInfo, type Source } from '../lib/api'
 import { useCollection } from './CollectionLayout'
 
 type Phase = 'searching' | 'writing' | 'done' | 'error'
@@ -116,6 +116,10 @@ export function ChatPage() {
     }
   }
 
+  const info = useQuery({ queryKey: ['server-info'], queryFn: () => api<ServerInfo>('/v1/info') })
+  const provider = (collection.settings.llm_provider ?? info.data?.llm.default_provider) as Provider | undefined
+  const missingKey = provider && info.data && !info.data.llm.providers[provider]?.configured
+
   const empty = turns.length === 0 && !history.isFetching
   const noDocs = collection.stats.ready === 0
 
@@ -148,6 +152,13 @@ export function ChatPage() {
       </div>
 
       <div className="border-t border-line bg-white">
+        {missingKey && (
+          <p className="mx-auto mt-3 max-w-3xl rounded-[var(--radius-control)] bg-buoy-100 px-3 py-2 text-sm">
+            {PROVIDER_LABELS[provider!]} has no API key on the server, so answers can't be written yet. Set{' '}
+            <code>{provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'}</code> in the server's <code>.env</code>, or
+            pick another provider under Settings.
+          </p>
+        )}
         <form
           className="mx-auto flex w-full max-w-3xl items-end gap-2 px-6 py-4"
           onSubmit={(e) => {

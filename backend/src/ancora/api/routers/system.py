@@ -15,6 +15,7 @@ from ancora import __version__
 from ancora.api.deps import PrincipalDep, SessionDep, require
 from ancora.config import get_settings
 from ancora.services import events, queue
+from ancora.services.llm import providers_status
 
 router = APIRouter(tags=["system"])
 
@@ -55,7 +56,7 @@ async def info() -> dict[str, object]:
         stats = await queue.queue_stats()
     return {
         "version": __version__,
-        "llm": {"provider": s.llm_provider, "model": s.llm_model, "effort": s.llm_effort},
+        "llm": {"default_provider": s.llm_provider, "providers": providers_status()},
         "embeddings": {"provider": s.embedding_provider, "model": s.embedding_model, "dim": s.embedding_dim},
         "reranker": s.reranker_model or None,
         "retrieval": {"top_k": s.top_k, "candidates": s.retrieval_candidates, "fts_config": s.fts_config},

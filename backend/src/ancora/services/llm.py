@@ -1,7 +1,12 @@
 """Answer generation.
 
-`anthropic`  - Claude via the official SDK, streamed, with prompt caching on the stable
-               system prompt and the server-side refusal fallback enabled.
+Providers authenticate only with an API key from the configuration. Nothing else is
+consulted (no CLI logins or credential files), so a deployment behaves the same anywhere.
+
+`anthropic`  - Claude via the official SDK: streamed, prompt caching on the stable system
+               prompt, server-side refusal fallback.
+`openai`     - OpenAI via the official SDK (Chat Completions), or any OpenAI-compatible
+               server through ANCORA_OPENAI_BASE_URL.
 `extractive` - no LLM: returns the best matching passages. For offline dev and tests.
 """
 
@@ -9,14 +14,17 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from functools import lru_cache
-from typing import Any, Protocol
+from functools import cache
+from typing import Any, Literal, Protocol
 
 from ancora.config import Settings, get_settings
 from ancora.log import get_logger
 from ancora.services.retrieval import RetrievedChunk
 
 log = get_logger(__name__)
+
+Provider = Literal["anthropic", "openai", "extractive"]
+PROVIDERS: tuple[Provider, ...] = ("anthropic", "openai", "extractive")
 
 SYSTEM_PROMPT = """\
 You are a knowledgeable assistant for a business. You answer customers and staff using \
@@ -53,7 +61,16 @@ class GenerationEvent:
     data: dict[str, Any] = field(default_factory=dict)
 
 
+def error_event(code: str, message: str) -> GenerationEvent:
+    return GenerationEvent("error", data={"code": code, "message": message})
+
+
 class AnswerGenerator(Protocol):
+    provider: Provider
+    default_model: str
+
+    def configured(self) -> bool: ...
+
     def stream(
         self,
         *,
@@ -61,6 +78,7 @@ class AnswerGenerator(Protocol):
         chunks: list[RetrievedChunk],
         history: list[ChatTurn],
         instructions: str,
+        model: str | None = None,
     ) -> AsyncIterator[GenerationEvent]: ...
 
 
@@ -72,7 +90,7 @@ def format_context(chunks: list[RetrievedChunk]) -> str:
             page = (
                 f' page="{chunk.page_start}"'
                 if chunk.page_start == chunk.page_end
-                else (f' pages="{chunk.page_start}-{chunk.page_end}"')
+                else f' pages="{chunk.page_start}-{chunk.page_end}"'
             )
         parts.append(f'<excerpt index="{i}" file="{chunk.filename}"{page}>\n{chunk.content}\n</excerpt>')
     return "\n\n".join(parts)
@@ -87,28 +105,45 @@ def build_user_message(question: str, chunks: list[RetrievedChunk]) -> str:
     )
 
 
+def system_text(instructions: str) -> str:
+    if not instructions.strip():
+        return SYSTEM_PROMPT
+    return f"{SYSTEM_PROMPT}\n\nAdditional instructions from the business:\n{instructions.strip()}"
+
+
+def conversation(
+    history: list[ChatTurn], question: str, chunks: list[RetrievedChunk]
+) -> list[dict[str, str]]:
+    messages = [{"role": t.role, "content": t.content} for t in history if t.content.strip()]
+    messages.append({"role": "user", "content": build_user_message(question, chunks)})
+    return messages
+
+
+def _missing_key(provider: str, env: str) -> GenerationEvent:
+    return error_event("llm_not_configured", f"No {provider} API key configured. Set {env} on the server.")
+
+
+# --- Anthropic ---------------------------------------------------------------------------
+
+
 class AnthropicGenerator:
+    provider: Provider = "anthropic"
+
     def __init__(self, settings: Settings) -> None:
-        import anthropic
-
         self.settings = settings
-        self._anthropic = anthropic
-        key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else ""
-        # With no key configured, the SDK resolves credentials itself (env, `ant auth login`).
-        self.client = anthropic.AsyncAnthropic(api_key=key) if key else anthropic.AsyncAnthropic()
+        self.default_model = settings.anthropic_model
+        self._client: Any = None
 
-    def _system(self, instructions: str) -> list[dict[str, Any]]:
-        blocks: list[dict[str, Any]] = [{"type": "text", "text": SYSTEM_PROMPT}]
-        if instructions.strip():
-            blocks.append(
-                {
-                    "type": "text",
-                    "text": "Additional instructions from the business:\n" + instructions.strip(),
-                }
-            )
-        # Cache the (stable) system prompt; questions and excerpts change every request.
-        blocks[-1]["cache_control"] = {"type": "ephemeral"}
-        return blocks
+    def configured(self) -> bool:
+        return bool(self.settings.secret("anthropic_api_key"))
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            import anthropic
+
+            # The key is always passed explicitly: no other credential source is used.
+            self._client = anthropic.AsyncAnthropic(api_key=self.settings.secret("anthropic_api_key"))
+        return self._client
 
     async def stream(
         self,
@@ -117,83 +152,54 @@ class AnthropicGenerator:
         chunks: list[RetrievedChunk],
         history: list[ChatTurn],
         instructions: str,
+        model: str | None = None,
     ) -> AsyncIterator[GenerationEvent]:
-        anthropic = self._anthropic
-        messages: list[dict[str, Any]] = [
-            {"role": t.role, "content": t.content} for t in history if t.content.strip()
-        ]
-        messages.append({"role": "user", "content": build_user_message(question, chunks)})
+        if not self.configured():
+            yield _missing_key("Anthropic", "ANTHROPIC_API_KEY")
+            return
+        import anthropic
 
         kwargs: dict[str, Any] = {
-            "model": self.settings.llm_model,
+            "model": model or self.default_model,
             "max_tokens": self.settings.llm_max_tokens,
-            "system": self._system(instructions),
-            "messages": messages,
-            "output_config": {"effort": self.settings.llm_effort},
+            # Stable prefix: cached, so repeated questions pay ~10% for the system prompt.
+            "system": [
+                {"type": "text", "text": system_text(instructions), "cache_control": {"type": "ephemeral"}}
+            ],
+            "messages": conversation(history, question, chunks),
+            "output_config": {"effort": self.settings.anthropic_effort},
         }
-        if self.settings.llm_server_fallback:
+        if self.settings.anthropic_server_fallback:
             kwargs["betas"] = ["server-side-fallback-2026-07-01"]
             kwargs["fallbacks"] = "default"
 
         try:
-            async with self.client.beta.messages.stream(**kwargs) as stream:
+            async with self._get_client().beta.messages.stream(**kwargs) as stream:
                 async for text in stream.text_stream:
                     yield GenerationEvent("delta", text=text)
                 final = await stream.get_final_message()
-        except anthropic.RateLimitError:
-            yield GenerationEvent(
-                "error",
-                data={
-                    "code": "rate_limited",
-                    "message": "The AI provider is rate limiting requests. Try again shortly.",
-                },
-            )
-            return
         except anthropic.AuthenticationError:
-            yield GenerationEvent(
-                "error",
-                data={
-                    "code": "llm_auth",
-                    "message": "The AI provider rejected the credentials. Check ANTHROPIC_API_KEY.",
-                },
-            )
+            yield error_event("llm_auth", "Anthropic rejected the API key. Check ANTHROPIC_API_KEY.")
+            return
+        except anthropic.RateLimitError:
+            yield error_event("rate_limited", "Anthropic is rate limiting requests. Try again shortly.")
             return
         except anthropic.APIStatusError as exc:
-            log.error("llm.api_error", status=exc.status_code)
-            yield GenerationEvent(
-                "error",
-                data={
-                    "code": "llm_error",
-                    "message": f"The AI provider returned an error ({exc.status_code}).",
-                },
-            )
+            log.error("llm.api_error", provider="anthropic", status=exc.status_code)
+            yield error_event("llm_error", f"Anthropic returned an error ({exc.status_code}).")
             return
         except anthropic.APIConnectionError:
-            yield GenerationEvent(
-                "error", data={"code": "llm_unreachable", "message": "Could not reach the AI provider."}
-            )
-            return
-        except TypeError as exc:  # the SDK raises TypeError when no credentials resolve
-            log.error("llm.no_credentials", error=str(exc))
-            yield GenerationEvent(
-                "error",
-                data={
-                    "code": "llm_auth",
-                    "message": "No AI provider credentials. Set ANTHROPIC_API_KEY (or run `ant auth login`).",
-                },
-            )
+            yield error_event("llm_unreachable", "Could not reach Anthropic.")
             return
 
         if final.stop_reason == "refusal":
-            yield GenerationEvent(
-                "error", data={"code": "refusal", "message": "The assistant declined to answer this request."}
-            )
+            yield error_event("refusal", "The assistant declined to answer this request.")
             return
-
         usage = final.usage
         yield GenerationEvent(
             "done",
             data={
+                "provider": "anthropic",
                 "model": final.model,
                 "stop_reason": final.stop_reason,
                 "input_tokens": usage.input_tokens,
@@ -204,8 +210,31 @@ class AnthropicGenerator:
         )
 
 
-class ExtractiveGenerator:
-    """Offline fallback: shows the most relevant passages instead of writing an answer."""
+# --- OpenAI ------------------------------------------------------------------------------
+
+
+class OpenAIGenerator:
+    provider: Provider = "openai"
+
+    def __init__(self, settings: Settings, http_client: Any = None) -> None:
+        self.settings = settings
+        self.default_model = settings.openai_model
+        self._client: Any = None
+        self._http_client = http_client  # injectable for tests
+
+    def configured(self) -> bool:
+        return bool(self.settings.secret("openai_api_key"))
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            import openai
+
+            self._client = openai.AsyncOpenAI(
+                api_key=self.settings.secret("openai_api_key"),
+                base_url=self.settings.openai_base_url,
+                http_client=self._http_client,
+            )
+        return self._client
 
     async def stream(
         self,
@@ -214,17 +243,120 @@ class ExtractiveGenerator:
         chunks: list[RetrievedChunk],
         history: list[ChatTurn],
         instructions: str,
+        model: str | None = None,
     ) -> AsyncIterator[GenerationEvent]:
-        best = chunks[:3]
-        text = "Here is what I found:\n\n" + "\n\n---\n\n".join(c.content[:600] for c in best)
+        if not self.configured():
+            yield _missing_key("OpenAI", "OPENAI_API_KEY")
+            return
+        import openai
+
+        kwargs: dict[str, Any] = {
+            "model": model or self.default_model,
+            "messages": [
+                {"role": "system", "content": system_text(instructions)},
+                *conversation(history, question, chunks),
+            ],
+            "max_completion_tokens": self.settings.llm_max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if self.settings.openai_reasoning_effort:
+            kwargs["reasoning_effort"] = self.settings.openai_reasoning_effort
+
+        usage: Any = None
+        served_model = kwargs["model"]
+        finish_reason: str | None = None
+        try:
+            stream = await self._get_client().chat.completions.create(**kwargs)
+            async for chunk in stream:
+                served_model = getattr(chunk, "model", None) or served_model
+                if getattr(chunk, "usage", None):
+                    usage = chunk.usage
+                for choice in chunk.choices or []:
+                    if choice.delta and choice.delta.content:
+                        yield GenerationEvent("delta", text=choice.delta.content)
+                    if choice.finish_reason:
+                        finish_reason = choice.finish_reason
+        except openai.AuthenticationError:
+            yield error_event("llm_auth", "OpenAI rejected the API key. Check OPENAI_API_KEY.")
+            return
+        except openai.RateLimitError:
+            yield error_event("rate_limited", "OpenAI is rate limiting requests. Try again shortly.")
+            return
+        except openai.APIStatusError as exc:
+            log.error("llm.api_error", provider="openai", status=exc.status_code)
+            yield error_event("llm_error", f"OpenAI returned an error ({exc.status_code}).")
+            return
+        except openai.APIConnectionError:
+            yield error_event("llm_unreachable", "Could not reach OpenAI.")
+            return
+
+        if finish_reason == "content_filter":
+            yield error_event("refusal", "The assistant declined to answer this request.")
+            return
+        cached = (
+            getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None) if usage else None
+        )
+        yield GenerationEvent(
+            "done",
+            data={
+                "provider": "openai",
+                "model": served_model,
+                "stop_reason": finish_reason,
+                "input_tokens": getattr(usage, "prompt_tokens", None),
+                "output_tokens": getattr(usage, "completion_tokens", None),
+                "cache_read_input_tokens": cached or 0,
+            },
+        )
+
+
+# --- Offline -----------------------------------------------------------------------------
+
+
+class ExtractiveGenerator:
+    """Offline fallback: shows the most relevant passages instead of writing an answer."""
+
+    provider: Provider = "extractive"
+    default_model = "extractive"
+
+    def configured(self) -> bool:
+        return True
+
+    async def stream(
+        self,
+        *,
+        question: str,
+        chunks: list[RetrievedChunk],
+        history: list[ChatTurn],
+        instructions: str,
+        model: str | None = None,
+    ) -> AsyncIterator[GenerationEvent]:
+        text = "Here is what I found:\n\n" + "\n\n---\n\n".join(c.content[:600] for c in chunks[:3])
         for i in range(0, len(text), 40):
             yield GenerationEvent("delta", text=text[i : i + 40])
-        yield GenerationEvent("done", data={"model": "extractive", "stop_reason": "end_turn"})
+        yield GenerationEvent(
+            "done", data={"provider": "extractive", "model": "extractive", "stop_reason": "end_turn"}
+        )
 
 
-@lru_cache
-def get_generator() -> AnswerGenerator:
+@cache
+def get_generator(provider: Provider | None = None) -> AnswerGenerator:
     settings = get_settings()
-    if settings.llm_provider == "extractive":
+    provider = provider or settings.llm_provider
+    if provider == "openai":
+        return OpenAIGenerator(settings)
+    if provider == "extractive":
         return ExtractiveGenerator()
     return AnthropicGenerator(settings)
+
+
+def providers_status() -> dict[str, dict[str, object]]:
+    """Which providers can answer, for the UI and /v1/info. Never exposes keys."""
+    settings = get_settings()
+    status: dict[str, dict[str, object]] = {}
+    for name in PROVIDERS:
+        gen = get_generator(name)
+        status[name] = {"configured": gen.configured(), "default_model": gen.default_model}
+    if settings.openai_base_url:
+        status["openai"]["base_url"] = settings.openai_base_url
+    return status

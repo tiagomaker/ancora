@@ -22,47 +22,37 @@ If the documents don't contain the answer, Ancora says so instead of guessing.
 - **Hybrid retrieval.** pgvector HNSW similarity + Postgres full-text search, fused with
   Reciprocal Rank Fusion and reranked by a multilingual cross-encoder. Exact codes, SKUs and
   names are found as reliably as paraphrased questions.
-- **Grounded generation with Claude.** Streamed answers, conversation memory, per-knowledge-base
-  instructions (persona, tone, rules), prompt caching.
+- **Anthropic or OpenAI, key only.** Pick the provider and model per knowledge base. Providers
+  authenticate only with the API key you configure; no CLI logins or credential files.
+- **Grounded, conversational answers.** Streamed replies, conversation memory,
+  per-knowledge-base instructions (persona, tone, rules), prompt caching.
 - **Built for integration.** Scoped API keys, rate limits, JSON or streaming responses,
   conversation memory keyed by your own id (a phone number, a ticket id), signed webhooks.
 - **Runs anywhere.** Docker Compose; embeddings run locally by default (no extra API key).
 
 ## Architecture
 
-```text
-            ┌──────────────┐  /api   ┌────────────────────┐   enqueue   ┌─────────┐
- browser ──▶│ web (nginx)  │───────▶ │ API (FastAPI)       │───────────▶│  Redis  │
- bots ─────────────────────────────▶ │  chat · search · SSE│◀── events ─│ queue + │
-            └──────────────┘         └─────────┬──────────┘   pub/sub   │ pub/sub │
-                                               │                        └────┬────┘
-                                               │ SQL + vectors               │ jobs
-                                       ┌───────▼────────┐            ┌───────▼───────┐
-                                       │ Postgres 17     │◀──────────│ worker (arq)  │
-                                       │ + pgvector      │  chunks    │ parse · chunk │
-                                       └────────────────┘  + vectors │ embed · index │
-                                                                     └───────────────┘
-                 Claude (answers) ◀── API          local embedding + reranker models
-```
+![Ancora architecture: web app and bots reach the FastAPI API; the API searches Postgres + pgvector, asks Anthropic or OpenAI for the answer and queues uploads in Redis; a worker parses, chunks and embeds documents, streams progress back and sends signed webhooks](docs/architecture.svg)
 
 | Layer | Choice |
 |---|---|
 | API | Python 3.12, FastAPI, SQLAlchemy 2 (async), Pydantic 2 |
 | Queue | arq on Redis 7 |
 | Storage | Postgres 17 + pgvector (HNSW, cosine), generated `tsvector` + GIN |
-| Embeddings | `intfloat/multilingual-e5-large` via fastembed (ONNX, CPU); Voyage AI optional |
+| Embeddings | `intfloat/multilingual-e5-large` via fastembed (ONNX, CPU, no key); OpenAI or Voyage AI optional |
 | Reranker | `BAAI/bge-reranker-v2-m3` (int8) via fastembed |
-| Answers | Claude (`claude-opus-5-5`) via the official Anthropic SDK |
+| Answers | Anthropic (`claude-opus-5-5`) or OpenAI (`gpt-6.2-sol`, or any OpenAI-compatible server) via their official SDKs, chosen per knowledge base |
 | Web | React 19, TypeScript, Vite, Tailwind CSS 4, TanStack Query |
 
 ## Quick start
 
-Requirements: Docker with Compose, and an Anthropic API key for real answers.
+Requirements: Docker with Compose, and an Anthropic or OpenAI API key for written answers.
 
 ```bash
 git clone <this repo> ancora && cd ancora
 cp .env.example .env
-# edit .env: set ANTHROPIC_API_KEY and a strong ANCORA_ADMIN_API_KEY
+# edit .env: set ANTHROPIC_API_KEY and/or OPENAI_API_KEY, ANCORA_LLM_PROVIDER,
+# and a strong ANCORA_ADMIN_API_KEY
 docker compose --profile app up -d --build
 ```
 
@@ -135,10 +125,13 @@ are most likely to change:
 
 | Variable | Default | |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | | Key for Claude |
+| `ANCORA_LLM_PROVIDER` | `anthropic` | Default provider: `anthropic`, `openai` or `extractive` (offline) |
+| `ANTHROPIC_API_KEY` | | Anthropic key (also read as `ANCORA_ANTHROPIC_API_KEY`) |
+| `OPENAI_API_KEY` | | OpenAI key (also read as `ANCORA_OPENAI_API_KEY`) |
+| `ANCORA_ANTHROPIC_MODEL` / `ANCORA_OPENAI_MODEL` | `claude-opus-5-5` / `gpt-6.2-sol` | Default models; each knowledge base can override |
+| `ANCORA_OPENAI_BASE_URL` | | Use any OpenAI-compatible server (Azure, OpenRouter, vLLM, Ollama) |
 | `ANCORA_ADMIN_API_KEY` | `dev-admin-key-change-me` | Bootstrap key with full access; **change it** |
-| `ANCORA_LLM_MODEL` | `claude-opus-5-5` | Model used for answers |
-| `ANCORA_LLM_EFFORT` | `medium` | `low` is faster and cheaper for simple catalogs |
+| `ANCORA_ANTHROPIC_EFFORT` | `medium` | `low` is faster and cheaper for simple catalogs |
 | `ANCORA_EMBEDDING_MODEL` / `_DIM` | `intfloat/multilingual-e5-large` / `1024` | Changing them requires re-indexing |
 | `ANCORA_RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3-int8` | Empty disables reranking |
 | `ANCORA_TOP_K` | `8` | Passages given to the model per answer |

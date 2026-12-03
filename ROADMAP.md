@@ -20,7 +20,7 @@ Status: ✅ done · 🚧 in progress · ⬜ planned
 - ✅ Job queue (arq on Redis): retries with backoff, timeouts, crash recovery of interrupted jobs on worker start
 - ✅ Parsers: PDF (layout-aware, page numbers kept), DOCX (headings and tables), TXT/Markdown, HTML, CSV and JSON (rows become self-describing records, so catalog exports work well)
 - ✅ Chunking on natural boundaries with overlap, each chunk mapped back to its pages
-- ✅ Embeddings: local multilingual model by default (no API key, `multilingual-e5-large`), Voyage AI optional
+- ✅ Embeddings: local multilingual model by default (no API key, `multilingual-e5-large`), OpenAI or Voyage AI optional
 - ✅ Live progress per document over Server-Sent Events (queued → reading → indexing → ready / failed)
 - ✅ Reprocess and delete documents; browse the indexed passages of any document
 
@@ -28,7 +28,9 @@ Status: ✅ done · 🚧 in progress · ⬜ planned
 
 - ✅ Hybrid search: vector similarity (HNSW) + full-text search, fused with Reciprocal Rank Fusion
 - ✅ Cross-encoder reranking (multilingual `bge-reranker-v2-m3`)
-- ✅ Grounded generation with Claude (`claude-opus-5-5`): natural, conversational replies that never invent products, prices or policies; a clear "I don't have that information" otherwise
+- ✅ Grounded generation with Anthropic (`claude-opus-5-5`) or OpenAI (`gpt-6.2-sol`, or any OpenAI-compatible server): natural, conversational replies that never invent products, prices or policies; a clear "I don't have that information" otherwise
+- ✅ Key-only provider authentication; provider and model selectable per knowledge base
+- ✅ OpenAI embeddings as an alternative to the local model (same vector size, no migration)
 - ✅ Streaming answers (SSE) and a plain JSON mode for bots
 - ✅ Conversation memory, including a caller-supplied `external_id` (e.g. a WhatsApp number)
 - ✅ Per-collection instructions (persona, tone, business rules) and retrieval settings

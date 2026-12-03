@@ -15,7 +15,7 @@ from ancora.config import get_settings
 from ancora.db.models import Collection, Conversation, Message
 from ancora.log import get_logger
 from ancora.services import queue
-from ancora.services.llm import ChatTurn, get_generator
+from ancora.services.llm import PROVIDERS, ChatTurn, Provider, get_generator
 from ancora.services.retrieval import retrieve
 
 log = get_logger(__name__)
@@ -85,6 +85,16 @@ async def load_history(session: AsyncSession, conversation_id: uuid.UUID, turns:
     return history
 
 
+def resolve_model(collection: Collection) -> tuple[Provider, str | None]:
+    """The knowledge base's own provider/model when set, otherwise the server default."""
+    settings = get_settings()
+    provider = collection.settings.get("llm_provider")
+    if provider not in PROVIDERS:
+        provider = settings.llm_provider
+    model = collection.settings.get("llm_model") or None
+    return provider, model
+
+
 def retrieval_query(question: str, history: list[ChatTurn]) -> str:
     """Short follow-ups ("and the blue one?", "how much is it?") carry little meaning on
     their own, so the previous user question is added to the search query."""
@@ -131,13 +141,15 @@ async def answer(session: AsyncSession, collection: Collection, req: ChatRequest
         yield ChatEvent("delta", {"text": settings.no_answer_message})
         usage = {"model": None, "reason": "no_relevant_content"}
     else:
-        generator = get_generator()
+        provider, model = resolve_model(collection)
+        generator = get_generator(provider)
         first_token_at: float | None = None
         async for event in generator.stream(
             question=req.message,
             chunks=result.chunks,
             history=history,
             instructions=collection.instructions,
+            model=model,
         ):
             if event.type == "delta":
                 if first_token_at is None:
