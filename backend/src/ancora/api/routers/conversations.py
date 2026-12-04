@@ -80,6 +80,9 @@ async def message_feedback(
     principal: PrincipalDep,
 ) -> MessageOut:
     await load_collection(collection_id, session, principal)
+    conversation = await session.get(Conversation, conversation_id)
+    if conversation is None or conversation.collection_id != collection_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found.")
     message = await session.get(Message, message_id)
     if message is None or message.conversation_id != conversation_id or message.role != "assistant":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found.")

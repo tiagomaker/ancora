@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ancora.config import get_settings
@@ -48,13 +49,12 @@ async def get_or_create_conversation(
         if conv is None or conv.collection_id != collection.id:
             raise ConversationNotFoundError
         return conv
+    by_external_id = select(Conversation).where(
+        Conversation.collection_id == collection.id,
+        Conversation.external_id == req.external_id,
+    )
     if req.external_id:
-        conv = await session.scalar(
-            select(Conversation).where(
-                Conversation.collection_id == collection.id,
-                Conversation.external_id == req.external_id,
-            )
-        )
+        conv = await session.scalar(by_external_id)
         if conv:
             return conv
     conv = Conversation(
@@ -63,8 +63,16 @@ async def get_or_create_conversation(
         channel=req.channel,
         title=req.message.strip().replace("\n", " ")[:80] or "New conversation",
     )
-    session.add(conv)
-    await session.flush()
+    try:
+        async with session.begin_nested():
+            session.add(conv)
+    except IntegrityError:
+        # Two first messages with the same external_id arrived together (a customer sending
+        # two WhatsApp messages in a row): the other request created the conversation.
+        existing = await session.scalar(by_external_id) if req.external_id else None
+        if existing is None:
+            raise
+        return existing
     return conv
 
 

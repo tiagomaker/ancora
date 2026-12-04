@@ -30,8 +30,8 @@ export function SettingsPage() {
           name,
           description,
           instructions,
-          // An empty string clears an override and returns to the server default.
-          settings: { ...(topK ? { top_k: Number(topK) } : {}), llm_provider: provider, llm_model: provider === 'extractive' ? '' : model.trim() },
+          // An empty string (or null for numbers) clears an override and returns to the server default.
+          settings: { top_k: topK ? Number(topK) : null, llm_provider: provider, llm_model: provider === 'extractive' ? '' : model.trim() },
         }),
       }),
     onSuccess: () => {

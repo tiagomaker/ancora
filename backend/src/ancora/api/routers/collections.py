@@ -106,8 +106,9 @@ async def update_collection(
     if body.instructions is not None:
         collection.instructions = body.instructions
     if body.settings is not None:
-        merged = {**collection.settings, **body.settings.model_dump(exclude_none=True)}
-        collection.settings = {k: v for k, v in merged.items() if v != ""}  # "" clears an override
+        # Only the fields the caller sent are touched; "" or null clears an override.
+        merged = {**collection.settings, **body.settings.model_dump(exclude_unset=True)}
+        collection.settings = {k: v for k, v in merged.items() if v not in ("", None)}
     await session.commit()
     await session.refresh(collection)
     stats = await _stats(session, [collection.id])

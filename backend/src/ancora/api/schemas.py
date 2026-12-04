@@ -17,8 +17,12 @@ class ORM(BaseModel):
 
 
 class CollectionSettings(BaseModel):
-    top_k: int | None = Field(None, ge=1, le=50, description="Passages handed to the model")
-    min_relevance: float | None = Field(None, description="Drop passages scoring below this")
+    top_k: int | None = Field(
+        None, ge=1, le=50, description="Passages handed to the model; null clears the override"
+    )
+    min_relevance: float | None = Field(
+        None, description="Drop passages scoring below this; null clears the override"
+    )
     llm_provider: Literal["anthropic", "openai", "extractive", ""] | None = Field(
         None, description="Override the server's default provider; empty string clears the override"
     )

@@ -12,7 +12,8 @@ export default defineConfig({
         target: process.env.ANCORA_API_URL ?? 'http://localhost:8000',
         rewrite: (path) => path.replace(/^\/api/, ''),
       },
-      // Interactive API reference served by the backend.
+      // Interactive API reference served by the backend, and the /v1 paths its "Try it out" calls.
+      '/v1': process.env.ANCORA_API_URL ?? 'http://localhost:8000',
       '/docs': process.env.ANCORA_API_URL ?? 'http://localhost:8000',
       '/redoc': process.env.ANCORA_API_URL ?? 'http://localhost:8000',
       '/openapi.json': process.env.ANCORA_API_URL ?? 'http://localhost:8000',

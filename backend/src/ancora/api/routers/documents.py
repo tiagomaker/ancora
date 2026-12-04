@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from ancora.api.deps import PrincipalDep, SessionDep, load_collection, require
 from ancora.api.schemas import ChunkOut, DocumentOut, Page, UploadResult
@@ -34,18 +35,21 @@ async def upload_documents(
     files: Annotated[list[UploadFile], File(description="PDF, DOCX, TXT, MD, HTML, CSV, JSON")],
 ) -> list[UploadResult]:
     settings = get_settings()
-    collection = await load_collection(collection_id, session, principal)
+    await load_collection(collection_id, session, principal)
     storage = get_storage()
     results: list[UploadResult] = []
 
-    for upload in files:
-        filename = Path(upload.filename or "file").name
-        suffix = Path(filename).suffix.lower()
-        if suffix not in settings.supported_extensions:
+    # Check every file name before storing anything, so a rejected request leaves nothing behind.
+    filenames = [Path(upload.filename or "file").name for upload in files]
+    for filename in filenames:
+        if Path(filename).suffix.lower() not in settings.supported_extensions:
             raise HTTPException(
                 status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                 f"'{filename}': unsupported type. Allowed: {', '.join(settings.supported_extensions)}",
             )
+
+    for upload, filename in zip(files, filenames, strict=True):
+        suffix = Path(filename).suffix.lower()
         try:
             key, size, digest = await storage.save(
                 upload.file, suffix=suffix, max_bytes=settings.max_upload_bytes
@@ -56,35 +60,45 @@ async def upload_documents(
                 f"'{filename}' is larger than {settings.max_upload_mb} MB.",
             ) from None
 
-        existing = await session.scalar(
-            select(Document).where(Document.collection_id == collection.id, Document.sha256 == digest)
+        same_content = select(Document).where(
+            Document.collection_id == collection_id, Document.sha256 == digest
         )
+        existing = await session.scalar(same_content)
+        if existing is None:
+            doc = Document(
+                collection_id=collection_id,
+                filename=filename,
+                content_type=upload.content_type
+                or mimetypes.guess_type(filename)[0]
+                or "application/octet-stream",
+                size_bytes=size,
+                sha256=digest,
+                storage_key=key,
+                status=DocumentStatus.QUEUED,
+                stage="queued",
+                progress=0,
+            )
+            session.add(doc)
+            try:
+                await session.commit()
+            except IntegrityError:
+                # The same file is being uploaded twice at once and the other request won.
+                await session.rollback()
+                existing = await session.scalar(same_content)
+                if existing is None:
+                    await storage.delete(key)
+                    raise
         if existing is not None:
             await storage.delete(key)
             results.append(UploadResult(document=DocumentOut.model_validate(existing), duplicate=True))
             continue
 
-        doc = Document(
-            collection_id=collection.id,
-            filename=filename,
-            content_type=upload.content_type
-            or mimetypes.guess_type(filename)[0]
-            or "application/octet-stream",
-            size_bytes=size,
-            sha256=digest,
-            storage_key=key,
-            status=DocumentStatus.QUEUED,
-            stage="queued",
-            progress=0,
-        )
-        session.add(doc)
-        await session.commit()
         await session.refresh(doc)
         await queue.enqueue_ingestion(doc.id)
         await events.publish(
             "document.created",
             document_id=doc.id,
-            collection_id=collection.id,
+            collection_id=collection_id,
             status=doc.status.value,
             stage="queued",
             progress=0,
@@ -108,7 +122,7 @@ async def list_documents(
     if status_filter:
         query = query.where(Document.status == status_filter)
     if q:
-        query = query.where(Document.filename.ilike(f"%{q}%"))
+        query = query.where(Document.filename.icontains(q, autoescape=True))
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = await session.scalars(query.order_by(Document.created_at.desc()).limit(limit).offset(offset))
     return Page(items=[DocumentOut.model_validate(d) for d in rows], total=total, limit=limit, offset=offset)

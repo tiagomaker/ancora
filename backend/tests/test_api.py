@@ -1,6 +1,7 @@
 """End-to-end API tests against real Postgres + Redis, with fake embeddings and the
 extractive generator (no network, no models)."""
 
+import asyncio
 import io
 import subprocess
 import sys
@@ -192,3 +193,119 @@ async def test_failed_document_is_marked(client):
     r = await client.get(f"/v1/collections/{cid}/documents/{doc_id}", headers=ADMIN)
     assert r.json()["status"] == "failed"
     assert "No text" in r.json()["error"]
+
+
+@pytest.mark.parametrize(
+    "code", ["TS-RUN-101", "AB-123", "KB-317", "NBR-5410", "349.90", "v2.5.1", "ABC/123", "12345-678"]
+)
+async def test_keyword_search_matches_codes_the_way_postgres_indexes_them(client, code):
+    from sqlalchemy import text
+
+    from ancora.db.session import session_scope
+    from ancora.services.retrieval import build_tsquery
+
+    async with session_scope() as session:
+        matched = await session.scalar(
+            text(
+                "SELECT to_tsvector(CAST(:cfg AS regconfig), :passage)"
+                " @@ to_tsquery(CAST(:cfg AS regconfig), :tsq)"
+            ),
+            {
+                "cfg": settings.fts_config,
+                "passage": f"sku: {code}; name: Item",
+                "tsq": build_tsquery(f"quanto custa o {code}?"),
+            },
+        )
+    assert matched is True
+
+
+async def test_concurrent_first_messages_share_one_conversation(client):
+    cid = await _collection(client, "Burst")
+    await _upload(client, cid)
+    body = {"message": "garrafa", "stream": False, "external_id": "+5511888", "channel": "whatsapp"}
+    replies = await asyncio.gather(
+        *[client.post(f"/v1/collections/{cid}/chat", json=body, headers=ADMIN) for _ in range(4)]
+    )
+    assert [r.status_code for r in replies] == [200] * 4
+    assert len({r.json()["conversation_id"] for r in replies}) == 1
+
+
+async def test_concurrent_identical_uploads_are_deduplicated(client):
+    cid = await _collection(client, "Twins")
+    replies = await asyncio.gather(*[_upload(client, cid) for _ in range(4)])
+    assert [r.status_code for r in replies] == [202] * 4
+    assert sorted(r.json()[0]["duplicate"] for r in replies) == [False, True, True, True]
+    r = await client.get(f"/v1/collections/{cid}/documents", headers=ADMIN)
+    assert r.json()["total"] == 1
+
+
+async def test_rejected_upload_stores_nothing(client):
+    cid = await _collection(client, "Mixed")
+    files = [
+        ("files", ("ok.txt", io.BytesIO(b"this one is fine"), "text/plain")),
+        ("files", ("bad.exe", io.BytesIO(b"MZ"), "application/octet-stream")),
+    ]
+    r = await client.post(f"/v1/collections/{cid}/documents", files=files, headers=ADMIN)
+    assert r.status_code == 415
+    r = await client.get(f"/v1/collections/{cid}/documents", headers=ADMIN)
+    assert r.json()["total"] == 0
+
+
+async def test_document_over_the_time_limit_is_marked_failed(client, monkeypatch):
+    from ancora.worker import main as worker
+
+    async def never_finishes(document_id):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(worker, "ingest_document", never_finishes)
+    monkeypatch.setattr(worker.settings, "job_timeout_seconds", 0.05)
+    cid = await _collection(client, "Slow")
+    r = await _upload(client, cid, content="takes forever", filename="slow.txt")
+    doc_id = r.json()[0]["document"]["id"]
+    r = await client.get(f"/v1/collections/{cid}/documents/{doc_id}", headers=ADMIN)
+    assert r.json()["status"] == "failed"
+    assert "ANCORA_JOB_TIMEOUT_SECONDS" in r.json()["error"]
+
+
+async def test_file_name_filter_is_literal(client):
+    cid = await _collection(client, "Names")
+    await _upload(client, cid, content="first", filename="price_list.txt")
+    await _upload(client, cid, content="second", filename="pricelists.txt")
+    base = f"/v1/collections/{cid}/documents"
+    r = await client.get(base, params={"q": "price_"}, headers=ADMIN)
+    assert [d["filename"] for d in r.json()["items"]] == ["price_list.txt"]
+    r = await client.get(base, params={"q": "%"}, headers=ADMIN)
+    assert r.json()["total"] == 0
+
+
+async def test_collection_setting_overrides_can_be_cleared(client):
+    cid = await _collection(client, "Tuned")
+    url = f"/v1/collections/{cid}"
+    r = await client.patch(url, json={"settings": {"top_k": 20, "llm_provider": "openai"}}, headers=ADMIN)
+    assert r.json()["settings"] == {"top_k": 20, "llm_provider": "openai"}
+    # a partial update leaves the other overrides alone
+    r = await client.patch(url, json={"settings": {"llm_model": "gpt-6.2-astra"}}, headers=ADMIN)
+    assert r.json()["settings"] == {"top_k": 20, "llm_provider": "openai", "llm_model": "gpt-6.2-astra"}
+    # null (numbers) or "" (text) returns a setting to the server default
+    r = await client.patch(
+        url, json={"settings": {"top_k": None, "llm_provider": "", "llm_model": ""}}, headers=ADMIN
+    )
+    assert r.json()["settings"] == {}
+
+
+async def test_feedback_stays_inside_the_collection(client):
+    cid = await _collection(client, "Mine")
+    other = await _collection(client, "Theirs")
+    await _upload(client, other)
+    r = await client.post(
+        f"/v1/collections/{other}/chat", json={"message": "garrafa", "stream": False}, headers=ADMIN
+    )
+    path = f"conversations/{r.json()['conversation_id']}/messages/{r.json()['message_id']}/feedback"
+    r = await client.post(
+        "/v1/api-keys", json={"name": "bot", "scopes": ["chat"], "collection_ids": [cid]}, headers=ADMIN
+    )
+    scoped = {"X-API-Key": r.json()["key"]}
+    r = await client.post(f"/v1/collections/{cid}/{path}", json={"value": -1}, headers=scoped)
+    assert r.status_code == 404
+    r = await client.post(f"/v1/collections/{other}/{path}", json={"value": 1}, headers=ADMIN)
+    assert r.status_code == 200 and r.json()["feedback"] == 1

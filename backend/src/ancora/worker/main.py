@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any, ClassVar
 
@@ -18,10 +19,26 @@ log = get_logger(__name__)
 settings = get_settings()
 
 
+async def _ingest_within_time_limit(doc_id: uuid.UUID) -> dict[str, object]:
+    """The time limit is enforced here rather than left to arq: arq only drops a job that
+    times out, which would leave the document "processing" forever."""
+    limit = settings.job_timeout_seconds
+    try:
+        async with asyncio.timeout(limit) as deadline:
+            return await ingest_document(doc_id)
+    except TimeoutError as exc:
+        if not deadline.expired():
+            raise
+        raise IngestionError(
+            f"Processing took longer than {limit / 60:g} minutes and was stopped. Split the file "
+            "into smaller ones, or raise ANCORA_JOB_TIMEOUT_SECONDS."
+        ) from exc
+
+
 async def ingest_document_job(ctx: dict[str, Any], document_id: str) -> dict[str, object]:
     doc_id = uuid.UUID(document_id)
     try:
-        result = await ingest_document(doc_id)
+        result = await _ingest_within_time_limit(doc_id)
     except IngestionError as exc:
         doc = await mark_failed(doc_id, str(exc))
         if doc:
@@ -94,7 +111,8 @@ class WorkerSettings:
     redis_settings = queue.redis_settings()
     queue_name = queue.QUEUE_NAME
     max_jobs = settings.worker_concurrency
-    job_timeout = settings.job_timeout_seconds
+    # A backstop only: ingestion stops itself at job_timeout_seconds and marks the document failed.
+    job_timeout = settings.job_timeout_seconds + 60
     max_tries = 8  # upper bound; each job decides its own retry policy
     keep_result = 0  # lets a document be re-enqueued under the same job id right away
     health_check_interval = 30

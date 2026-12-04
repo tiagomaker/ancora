@@ -66,13 +66,16 @@ _PART = re.compile(r"\w+", re.UNICODE)
 
 def build_tsquery(query: str) -> str:
     """OR together the query's words (prefix-matched), so a natural-language question still
-    finds passages containing only some of them. Short words are dropped. Codes such as
-    "TS-RUN-101" become an AND group of their parts, matching how Postgres indexes them."""
+    finds passages containing only some of them. Short words are dropped. Codes, prices and
+    versions such as "TS-RUN-101", "AB-123" or "349.90" are passed whole and quoted, so
+    Postgres splits them exactly as it did when indexing the passage ("AB-123" is stored as
+    'ab' and '-123', "349.90" as one lexeme). The AND group of their parts is kept as a
+    fallback for text that spells the code differently ("TS RUN 101")."""
     terms: list[str] = []
     for token in _TOKEN.findall(query.lower()):
         parts = _PART.findall(token)
         if len(parts) > 1:
-            terms.append("(" + " & ".join(f"{p}:*" for p in parts) + ")")
+            terms.append(f"('{token}':* | (" + " & ".join(f"{p}:*" for p in parts) + "))")
         elif len(token) >= 3 or any(ch.isdigit() for ch in token):
             terms.append(f"{token}:*")
     return " | ".join(dict.fromkeys(terms))
