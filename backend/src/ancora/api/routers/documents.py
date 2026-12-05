@@ -39,7 +39,8 @@ async def upload_documents(
     storage = get_storage()
     results: list[UploadResult] = []
 
-    # Check every file name before storing anything, so a rejected request leaves nothing behind.
+    # Check every file name, then every size, before creating any document, so a rejected
+    # request leaves nothing behind.
     filenames = [Path(upload.filename or "file").name for upload in files]
     for filename in filenames:
         if Path(filename).suffix.lower() not in settings.supported_extensions:
@@ -48,18 +49,23 @@ async def upload_documents(
                 f"'{filename}': unsupported type. Allowed: {', '.join(settings.supported_extensions)}",
             )
 
+    stored: list[tuple[str, int, str]] = []
     for upload, filename in zip(files, filenames, strict=True):
-        suffix = Path(filename).suffix.lower()
         try:
-            key, size, digest = await storage.save(
-                upload.file, suffix=suffix, max_bytes=settings.max_upload_bytes
+            stored.append(
+                await storage.save(
+                    upload.file, suffix=Path(filename).suffix.lower(), max_bytes=settings.max_upload_bytes
+                )
             )
         except FileTooLargeError:
+            for key, _, _ in stored:
+                await storage.delete(key)
             raise HTTPException(
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 f"'{filename}' is larger than {settings.max_upload_mb} MB.",
             ) from None
 
+    for upload, filename, (key, size, digest) in zip(files, filenames, stored, strict=True):
         same_content = select(Document).where(
             Document.collection_id == collection_id, Document.sha256 == digest
         )

@@ -49,17 +49,20 @@ async def get_or_create_conversation(
         if conv is None or conv.collection_id != collection.id:
             raise ConversationNotFoundError
         return conv
+    # An empty key is no key: stored as it came, the second message without a key would
+    # collide with the first one's conversation.
+    external_id = req.external_id or None
     by_external_id = select(Conversation).where(
         Conversation.collection_id == collection.id,
-        Conversation.external_id == req.external_id,
+        Conversation.external_id == external_id,
     )
-    if req.external_id:
+    if external_id:
         conv = await session.scalar(by_external_id)
         if conv:
             return conv
     conv = Conversation(
         collection_id=collection.id,
-        external_id=req.external_id,
+        external_id=external_id,
         channel=req.channel,
         title=req.message.strip().replace("\n", " ")[:80] or "New conversation",
     )
@@ -69,7 +72,7 @@ async def get_or_create_conversation(
     except IntegrityError:
         # Two first messages with the same external_id arrived together (a customer sending
         # two WhatsApp messages in a row): the other request created the conversation.
-        existing = await session.scalar(by_external_id) if req.external_id else None
+        existing = await session.scalar(by_external_id) if external_id else None
         if existing is None:
             raise
         return existing

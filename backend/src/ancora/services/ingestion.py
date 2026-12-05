@@ -149,6 +149,10 @@ async def mark_failed(document_id: uuid.UUID, message: str) -> Document | None:
         doc.status = DocumentStatus.FAILED
         doc.stage = "failed"
         doc.error = message[:2000]
+        # Processing may have stopped half-way (time limit, an embedding error): the part
+        # that was indexed must not go on answering for a document shown as failed.
+        await session.execute(delete(Chunk).where(Chunk.document_id == doc.id))
+        doc.chunk_count = 0
     await events.publish(
         "document.progress",
         document_id=doc.id,

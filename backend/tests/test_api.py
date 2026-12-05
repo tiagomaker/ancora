@@ -267,6 +267,61 @@ async def test_document_over_the_time_limit_is_marked_failed(client, monkeypatch
     assert "ANCORA_JOB_TIMEOUT_SECONDS" in r.json()["error"]
 
 
+async def test_upload_with_a_file_over_the_size_limit_stores_nothing(client, monkeypatch):
+    monkeypatch.setattr(settings, "max_upload_mb", 1)
+    cid = await _collection(client, "Heavy")
+    files = [
+        ("files", ("ok.txt", io.BytesIO(b"this one is fine"), "text/plain")),
+        ("files", ("big.txt", io.BytesIO(b"x" * (1024 * 1024 + 1)), "text/plain")),
+    ]
+    r = await client.post(f"/v1/collections/{cid}/documents", files=files, headers=ADMIN)
+    assert r.status_code == 413
+    r = await client.get(f"/v1/collections/{cid}/documents", headers=ADMIN)
+    assert r.json()["total"] == 0
+
+
+async def test_document_that_fails_half_way_keeps_no_chunks(client, monkeypatch):
+    from ancora.services import ingestion
+
+    real = ingestion.get_embedder()
+
+    class FailsOnTheSecondBatch:
+        batches = 0
+
+        async def embed_passages(self, texts):
+            self.batches += 1
+            if self.batches > 1:
+                raise RuntimeError("embedding service is down")
+            return await real.embed_passages(texts)
+
+    embedder = FailsOnTheSecondBatch()
+    monkeypatch.setattr(ingestion, "get_embedder", lambda: embedder)
+    monkeypatch.setattr(settings, "embedding_batch_size", 1)
+    cid = await _collection(client, "Halfway")
+    manual = "\n\n".join(f"Capítulo {n}. " + "A garrafa térmica mantém gelado. " * 30 for n in range(6))
+    r = await _upload(client, cid, content=manual, filename="manual.txt")
+    doc_id = r.json()[0]["document"]["id"]
+
+    r = await client.get(f"/v1/collections/{cid}/documents/{doc_id}", headers=ADMIN)
+    assert embedder.batches == 2
+    assert (r.json()["status"], r.json()["chunk_count"]) == ("failed", 0)
+    # The first batch was indexed before the failure: it must not go on answering.
+    r = await client.get(f"/v1/collections/{cid}/documents/{doc_id}/chunks", headers=ADMIN)
+    assert r.json()["items"] == []
+    r = await client.post(f"/v1/collections/{cid}/search", json={"query": "garrafa térmica"}, headers=ADMIN)
+    assert r.json()["hits"] == []
+
+
+async def test_empty_external_id_is_no_key(client):
+    cid = await _collection(client, "Keyless")
+    await _upload(client, cid)
+    body = {"message": "garrafa", "stream": False, "external_id": ""}
+    replies = [await client.post(f"/v1/collections/{cid}/chat", json=body, headers=ADMIN) for _ in range(2)]
+    assert [r.status_code for r in replies] == [200, 200]
+    # Like a message with no key at all, each one starts its own conversation.
+    assert len({r.json()["conversation_id"] for r in replies}) == 2
+
+
 async def test_file_name_filter_is_literal(client):
     cid = await _collection(client, "Names")
     await _upload(client, cid, content="first", filename="price_list.txt")
