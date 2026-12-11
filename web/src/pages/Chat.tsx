@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { useNavigate, useParams } from 'react-router-dom'
 import remarkGfm from 'remark-gfm'
-import { Skeleton } from '../components/ui'
+import { EmptyState, Skeleton } from '../components/ui'
 import { api, PROVIDER_LABELS, streamPost, type ConversationDetail, type Provider, type ServerInfo, type Source } from '../lib/api'
 import { useCollection } from './CollectionLayout'
 
@@ -119,6 +119,18 @@ export function ChatPage() {
   const info = useQuery({ queryKey: ['server-info'], queryFn: () => api<ServerInfo>('/v1/info') })
   const provider = (collection.settings.llm_provider ?? info.data?.llm.default_provider) as Provider | undefined
   const missingKey = provider && info.data && !info.data.llm.providers[provider]?.configured
+
+  if (history.isLoadingError) {
+    return (
+      <div className="mx-auto max-w-3xl px-6 py-8" role="alert">
+        <EmptyState
+          icon={<CircleAlert />}
+          title="Couldn't load this conversation"
+          action={<button className="btn-quiet" onClick={() => void history.refetch()}>Try again</button>}
+        />
+      </div>
+    )
+  }
 
   const empty = turns.length === 0 && !history.isFetching
   const noDocs = collection.stats.ready === 0
