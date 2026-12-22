@@ -49,7 +49,7 @@ If the documents don't contain the answer, Ancora says so instead of guessing.
 Requirements: Docker with Compose, and an Anthropic or OpenAI API key for written answers.
 
 ```bash
-git clone <this repo> ancora && cd ancora
+git clone https://github.com/tiagomaker/ancora.git && cd ancora
 cp .env.example .env
 # edit .env: set ANTHROPIC_API_KEY and/or OPENAI_API_KEY, ANCORA_LLM_PROVIDER,
 # and a strong ANCORA_ADMIN_API_KEY
