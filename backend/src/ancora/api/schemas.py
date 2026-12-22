@@ -203,7 +203,7 @@ class ApiKeyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     scopes: list[str] = Field(default_factory=lambda: ["read", "chat"])
     collection_ids: list[uuid.UUID] | None = Field(
-        None, description="Restrict the key to these collections; omit for all"
+        None, description="Restrict the key to these collections; omit for all, [] for none"
     )
 
 

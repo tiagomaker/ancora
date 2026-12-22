@@ -179,6 +179,19 @@ async def test_scoped_api_key(client):
     assert (await client.get("/v1/collections", headers=h)).status_code == 401
 
 
+async def test_key_with_an_empty_collection_list_reaches_none(client):
+    cid = await _collection(client, "Private")
+    r = await client.post(
+        "/v1/api-keys",
+        json={"name": "nothing", "scopes": ["read"], "collection_ids": []},
+        headers=ADMIN,
+    )
+    assert r.json()["collection_ids"] == []
+    h = {"X-API-Key": r.json()["key"]}
+    assert (await client.get("/v1/collections", headers=h)).json() == []
+    assert (await client.get(f"/v1/collections/{cid}", headers=h)).status_code == 404
+
+
 async def test_unsupported_file(client):
     cid = await _collection(client, "Files")
     files = {"files": ("virus.exe", io.BytesIO(b"MZ"), "application/octet-stream")}

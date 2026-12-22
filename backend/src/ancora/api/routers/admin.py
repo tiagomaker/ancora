@@ -47,7 +47,7 @@ async def create_key(body: ApiKeyCreate, session: SessionDep) -> ApiKeyCreated:
         prefix=prefix,
         key_hash=key_hash,
         scopes=body.scopes,
-        collection_ids=[str(c) for c in body.collection_ids] if body.collection_ids else None,
+        collection_ids=None if body.collection_ids is None else [str(c) for c in body.collection_ids],
     )
     session.add(row)
     await session.commit()
