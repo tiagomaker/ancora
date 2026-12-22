@@ -42,7 +42,16 @@ async def upload_documents(
     # Check every file name, then every size, before creating any document, so a rejected
     # request leaves nothing behind.
     filenames = [Path(upload.filename or "file").name for upload in files]
-    for filename in filenames:
+    for upload, filename in zip(files, filenames, strict=True):
+        if (
+            len(filename) > Document.filename.type.length
+            or len(upload.content_type or "") > Document.content_type.type.length
+        ):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"'{filename[:60]}...': a file name can have up to {Document.filename.type.length} "
+                f"characters and a content type up to {Document.content_type.type.length}.",
+            )
         if Path(filename).suffix.lower() not in settings.supported_extensions:
             raise HTTPException(
                 status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,

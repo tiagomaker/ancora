@@ -80,8 +80,16 @@ async def create_webhook(body: WebhookCreate, session: SessionDep) -> WebhookCre
     unknown = set(body.events) - EVENTS.keys()
     if unknown:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Unknown events: {sorted(unknown)}")
+    # Checked here, not in the schema: what is stored is the normalized URL, which can be
+    # longer than the one sent (accents become %XX).
+    url = str(body.url)
+    if len(url) > Webhook.url.type.length:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"The webhook URL can have up to {Webhook.url.type.length} characters.",
+        )
     secret = "whsec_" + secrets.token_urlsafe(24)
-    row = Webhook(url=str(body.url), events=body.events, description=body.description, secret=secret)
+    row = Webhook(url=url, events=body.events, description=body.description, secret=secret)
     session.add(row)
     await session.commit()
     await session.refresh(row)

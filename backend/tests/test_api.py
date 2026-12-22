@@ -264,6 +264,43 @@ async def test_rejected_upload_stores_nothing(client):
     assert r.json()["total"] == 0
 
 
+@pytest.mark.parametrize(
+    ("filename", "content_type"),
+    [("a" * 600 + ".txt", "text/plain"), ("ok.txt", "text/plain; x=" + "a" * 300)],
+)
+async def test_upload_with_a_name_or_type_too_long_is_rejected(client, filename, content_type):
+    cid = await _collection(client, "Long names")
+    files = [
+        ("files", ("fine.txt", io.BytesIO(b"this one is fine"), "text/plain")),
+        ("files", (filename, io.BytesIO(b"too long"), content_type)),
+    ]
+    r = await client.post(f"/v1/collections/{cid}/documents", files=files, headers=ADMIN)
+    assert r.status_code == 422
+    assert "up to 500 characters" in r.json()["detail"]
+    r = await client.get(f"/v1/collections/{cid}/documents", headers=ADMIN)
+    assert r.json()["total"] == 0
+
+
+async def test_upload_with_the_longest_name_allowed(client):
+    cid = await _collection(client, "Longest name")
+    r = await _upload(client, cid, filename="a" * 496 + ".txt")
+    assert r.status_code == 202
+    assert len(r.json()[0]["document"]["filename"]) == 500
+
+
+async def test_webhook_url_too_long_is_rejected(client):
+    base = "https://example.com/"
+    hook = {"events": ["document.ready"]}
+    # "\u00e9" takes 6 characters once the URL is normalized.
+    for url in (base + "a" * 1000, base + "\u00e9" * 200):
+        r = await client.post("/v1/webhooks", json={"url": url, **hook}, headers=ADMIN)
+        assert r.status_code == 422
+        assert "up to 1000 characters" in r.json()["detail"]
+    r = await client.post("/v1/webhooks", json={"url": base + "a" * 980, **hook}, headers=ADMIN)
+    assert r.status_code == 201
+    assert len(r.json()["url"]) == 1000
+
+
 async def test_document_over_the_time_limit_is_marked_failed(client, monkeypatch):
     from ancora.worker import main as worker
 
