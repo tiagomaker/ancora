@@ -89,17 +89,18 @@ def _parse_pdf(data: bytes) -> ParsedDocument:
 
 def _parse_docx(data: bytes) -> ParsedDocument:
     import docx
+    from docx.table import Table
 
     document = docx.Document(io.BytesIO(data))
     parts: list[str] = []
-    for paragraph in document.paragraphs:
-        if paragraph.text.strip():
-            style = (paragraph.style.name or "").lower() if paragraph.style else ""
+    for block in document.iter_inner_content():  # in reading order, so a table stays under its heading
+        if isinstance(block, Table):
+            rows = [" | ".join(cell.text.strip() for cell in row.cells) for row in block.rows]
+            parts.append("\n".join(rows))
+        elif block.text.strip():
+            style = (block.style.name or "").lower() if block.style else ""
             prefix = "## " if style.startswith("heading") else ""
-            parts.append(prefix + paragraph.text)
-    for table in document.tables:
-        rows = [" | ".join(cell.text.strip() for cell in row.cells) for row in table.rows]
-        parts.append("\n".join(rows))
+            parts.append(prefix + block.text)
     return ParsedDocument([Page(None, "\n\n".join(parts))])
 
 

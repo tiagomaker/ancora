@@ -1,3 +1,6 @@
+import io
+
+import docx
 import pytest
 
 from ancora.services.parsing import EmptyDocumentError, UnsupportedFormatError, clean_text, parse
@@ -19,6 +22,20 @@ def test_html_strips_scripts():
     doc = parse(b"<html><title>T</title><script>evil()</script><p>Visible</p></html>", "p.html")
     assert "Visible" in doc.text
     assert "evil" not in doc.text
+
+
+def test_docx_tables_stay_under_their_heading():
+    document = docx.Document()
+    for plan, price in (("Basic", "R$ 49"), ("Pro", "R$ 199")):
+        document.add_heading(plan, level=1)
+        cells = document.add_table(rows=1, cols=2).rows[0].cells
+        cells[0].text, cells[1].text = "Monthly price", price
+    document.add_paragraph("Prices include support.")
+    file = io.BytesIO()
+    document.save(file)
+    assert parse(file.getvalue(), "plans.docx").text == (
+        "## Basic\n\nMonthly price | R$ 49\n\n## Pro\n\nMonthly price | R$ 199\n\nPrices include support."
+    )
 
 
 def test_text_cp1252_fallback():
