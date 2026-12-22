@@ -6,10 +6,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
-import orjson
 import redis.asyncio as aioredis
+from pydantic_core import from_json
 
 from ancora.config import get_settings
+from ancora.services.jsonbytes import dumps
 
 CHANNEL = "ancora:events"
 
@@ -31,7 +32,7 @@ async def close_redis() -> None:
 
 
 async def publish(event_type: str, **payload: Any) -> None:
-    message = orjson.dumps({"type": event_type, **payload}, default=str)
+    message = dumps({"type": event_type, **payload})
     await get_redis().publish(CHANNEL, message)
 
 
@@ -46,13 +47,14 @@ async def subscribe(heartbeat_seconds: float = 15.0) -> AsyncIterator[dict[str, 
                 yield None
                 continue
             try:
-                yield orjson.loads(message["data"])
-            except orjson.JSONDecodeError:
+                event = from_json(message["data"])
+            except ValueError:
                 continue
+            yield event
     finally:
         await asyncio.shield(pubsub.aclose())
 
 
 def sse(event: str, data: Any) -> bytes:
     """Format one Server-Sent Event."""
-    return b"event: " + event.encode() + b"\ndata: " + orjson.dumps(data, default=str) + b"\n\n"
+    return b"event: " + event.encode() + b"\ndata: " + dumps(data) + b"\n\n"

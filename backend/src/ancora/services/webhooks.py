@@ -11,12 +11,12 @@ import uuid
 from typing import Any
 
 import httpx
-import orjson
 from sqlalchemy import select
 
 from ancora.db.models import Webhook
 from ancora.db.session import session_scope
 from ancora.log import get_logger
+from ancora.services.jsonbytes import dumps
 from ancora.services.security import sign_payload
 
 log = get_logger(__name__)
@@ -49,7 +49,7 @@ async def deliver(webhook_id: uuid.UUID, body: dict[str, Any]) -> int:
         hook = await session.get(Webhook, webhook_id)
     if hook is None or not hook.active:
         return 0
-    raw = orjson.dumps(body, default=str)
+    raw = dumps(body)
     timestamp = str(int(time.time()))
     headers = {
         "Content-Type": "application/json",
