@@ -1,9 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { FileText, RotateCcw, Search, Trash2, UploadCloud, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { EmptyState, Modal, Skeleton, SoundingLine, Spinner, StatusText, useToast } from '../components/ui'
-import { api, formatBytes, timeAgo, uploadFile, type Doc, type Page } from '../lib/api'
+import { EmptyState, LoadMore, Modal, Skeleton, SoundingLine, Spinner, StatusText, useToast } from '../components/ui'
+import { api, formatBytes, mergePages, nextOffset, randomId, timeAgo, uploadFile, type Doc, type Page } from '../lib/api'
 import { useCollection } from './CollectionLayout'
 
 const ACCEPT = '.pdf,.docx,.txt,.md,.markdown,.html,.htm,.csv,.json'
@@ -26,12 +26,17 @@ export function DocumentsPage() {
   const [uploads, setUploads] = useState<Upload[]>([])
   const [viewing, setViewing] = useState<Doc | null>(null)
 
-  const documents = useQuery({
+  const documents = useInfiniteQuery({
     queryKey: ['documents', collection.id, filter],
-    queryFn: () =>
-      api<Page<Doc>>(`/v1/collections/${collection.id}/documents?limit=200${filter ? `&q=${encodeURIComponent(filter)}` : ''}`),
+    queryFn: ({ pageParam }) =>
+      api<Page<Doc>>(
+        `/v1/collections/${collection.id}/documents?limit=200&offset=${pageParam}${filter ? `&q=${encodeURIComponent(filter)}` : ''}`,
+      ),
+    initialPageParam: 0,
+    getNextPageParam: nextOffset,
     // Safety net in case the live connection drops while something is processing.
-    refetchInterval: (q) => (q.state.data?.items.some((d) => d.status === 'queued' || d.status === 'processing') ? 8000 : false),
+    refetchInterval: (q) =>
+      q.state.data?.pages.some((p) => p.items.some((d) => d.status === 'queued' || d.status === 'processing')) ? 8000 : false,
   })
 
   // --- Upload queue: a few files at a time, each with byte-level progress ------------------
@@ -77,13 +82,14 @@ export function DocumentsPage() {
     if (!list.length) return
     queue.current = [
       ...queue.current,
-      ...list.map((file) => ({ id: crypto.randomUUID(), file, fraction: 0, state: 'waiting' as const })),
+      ...list.map((file) => ({ id: randomId(), file, fraction: 0, state: 'waiting' as const })),
     ]
     sync()
     pump()
   }
 
-  const docs = documents.data?.items ?? []
+  const docs = mergePages(documents.data?.pages)
+  const total = documents.data?.pages.at(-1)?.total
   const working = docs.filter((d) => d.status === 'queued' || d.status === 'processing').length
 
   return (
@@ -129,7 +135,7 @@ export function DocumentsPage() {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-semibold">
             Documents{' '}
-            {documents.data && <span className="num font-normal text-muted">({documents.data.total})</span>}
+            {total != null && <span className="num font-normal text-muted">({total})</span>}
           </h2>
           <div className="relative w-64 max-sm:w-full">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
@@ -158,6 +164,7 @@ export function DocumentsPage() {
             ))}
           </ul>
         )}
+        <LoadMore query={documents} />
       </section>
 
       {viewing && <PassagesModal doc={viewing} onClose={() => setViewing(null)} />}
@@ -297,9 +304,12 @@ interface Chunk {
 }
 
 function PassagesModal({ doc, onClose }: { doc: Doc; onClose: () => void }) {
-  const chunks = useQuery({
+  const chunks = useInfiniteQuery({
     queryKey: ['chunks', doc.id],
-    queryFn: () => api<Page<Chunk>>(`/v1/collections/${doc.collection_id}/documents/${doc.id}/chunks?limit=200`),
+    queryFn: ({ pageParam }) =>
+      api<Page<Chunk>>(`/v1/collections/${doc.collection_id}/documents/${doc.id}/chunks?limit=200&offset=${pageParam}`),
+    initialPageParam: 0,
+    getNextPageParam: nextOffset,
   })
   return (
     <Modal title={doc.filename} onClose={onClose}>
@@ -308,7 +318,7 @@ function PassagesModal({ doc, onClose }: { doc: Doc; onClose: () => void }) {
       </p>
       <div className="max-h-[55vh] space-y-3 overflow-y-auto pr-1">
         {chunks.isPending && <Skeleton className="h-24" />}
-        {chunks.data?.items.map((c) => (
+        {mergePages(chunks.data?.pages).map((c) => (
           <article key={c.id} className="rounded-[var(--radius-control)] border border-line p-3">
             <p className="num mb-1 text-xs text-muted">
               Passage {c.ordinal + 1}
@@ -317,6 +327,7 @@ function PassagesModal({ doc, onClose }: { doc: Doc; onClose: () => void }) {
             <p className="text-sm whitespace-pre-wrap">{c.content}</p>
           </article>
         ))}
+        <LoadMore query={chunks} />
       </div>
     </Modal>
   )

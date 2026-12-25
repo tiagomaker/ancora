@@ -107,6 +107,20 @@ class RetrievalResult:
     timings_ms: dict[str, int]
 
 
+def apply_min_relevance(
+    chunks: list[RetrievedChunk], min_relevance: float, *, reranked: bool
+) -> list[RetrievedChunk]:
+    if not min_relevance:
+        return chunks
+    if reranked:
+        return [c for c in chunks if c.score >= min_relevance]
+    # Without a reranker the score is cosine similarity, and a chunk found only by
+    # keyword search has none (0.0); one also in the semantic list can score below the
+    # threshold while matching an exact token. Filtering those out would throw away
+    # exactly the matches keyword search exists for, so a keyword hit passes as is.
+    return [c for c in chunks if c.score >= min_relevance or c.keyword_rank is not None]
+
+
 async def retrieve(
     session: AsyncSession,
     collection_id: uuid.UUID,
@@ -139,6 +153,9 @@ async def retrieve(
             },
         )
     ).all()
+    # The rows are in memory now; end the read transaction so the pooled connection
+    # is not held while the reranker runs.
+    await session.commit()
     timings["search"] = int((time.perf_counter() - t0) * 1000)
 
     chunks = [
@@ -158,6 +175,7 @@ async def retrieve(
     ]
 
     reranker = get_reranker() if rerank else None
+    reranked = bool(reranker and chunks)
     if reranker and chunks:
         t0 = time.perf_counter()
         scores = await reranker.score(query, [c.content for c in chunks])
@@ -166,6 +184,5 @@ async def retrieve(
         chunks.sort(key=lambda c: c.score, reverse=True)
         timings["rerank"] = int((time.perf_counter() - t0) * 1000)
 
-    if min_relevance:
-        chunks = [c for c in chunks if c.score >= min_relevance]
+    chunks = apply_min_relevance(chunks, min_relevance, reranked=reranked)
     return RetrievalResult(chunks[:top_k], timings)

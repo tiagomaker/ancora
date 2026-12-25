@@ -104,6 +104,23 @@ export function EmptyState({
   )
 }
 
+/** Button for the next page of an infinite query; renders nothing on the last page. */
+export function LoadMore({
+  query,
+}: {
+  query: { hasNextPage: boolean; isFetchingNextPage: boolean; isFetchNextPageError: boolean; fetchNextPage: () => unknown }
+}) {
+  if (!query.hasNextPage) return null
+  return (
+    <div className="flex flex-col items-center gap-1 p-3">
+      {query.isFetchNextPageError && <p className="text-sm text-rust">Couldn't load more. Try again.</p>}
+      <button className="btn-quiet text-sm" onClick={() => query.fetchNextPage()} disabled={query.isFetchingNextPage}>
+        {query.isFetchingNextPage && <Spinner />} Load more
+      </button>
+    </div>
+  )
+}
+
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <label className="block">

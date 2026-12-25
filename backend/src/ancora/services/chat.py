@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ancora.config import get_settings
 from ancora.db.models import Collection, Conversation, Message
+from ancora.db.session import session_scope
 from ancora.log import get_logger
 from ancora.services import queue
 from ancora.services.llm import PROVIDERS, ChatTurn, Provider, get_generator
@@ -115,6 +118,44 @@ def retrieval_query(question: str, history: list[ChatTurn]) -> str:
     return question
 
 
+async def _save_assistant(
+    session: AsyncSession,
+    conversation: Conversation,
+    *,
+    content: str,
+    sources: list[dict[str, Any]],
+    usage: dict[str, Any],
+    retrieval_ms: dict[str, int],
+    latency_ms: int,
+) -> Message:
+    assistant = Message(
+        conversation_id=conversation.id,
+        role="assistant",
+        content=content,
+        sources=sources,
+        usage={**usage, "retrieval_ms": retrieval_ms},
+        latency_ms=latency_ms,
+    )
+    session.add(assistant)
+    conversation.updated_at = func.now()  # bump for "recent conversations"
+    await session.commit()
+    return assistant
+
+
+# Partial saves running after their request was cancelled; held so they are not
+# garbage-collected mid-commit.
+_partial_saves: set[asyncio.Task[None]] = set()
+
+
+async def _save_partial(conversation_id: uuid.UUID, **kwargs: Any) -> None:
+    # Its own session: the request's session may be closed by the framework while
+    # this commit is still running.
+    async with session_scope() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        if conversation is not None:
+            await _save_assistant(session, conversation, **kwargs)
+
+
 async def answer(session: AsyncSession, collection: Collection, req: ChatRequest) -> AsyncIterator[ChatEvent]:
     settings = get_settings()
     started = time.perf_counter()
@@ -141,38 +182,72 @@ async def answer(session: AsyncSession, collection: Collection, req: ChatRequest
         min_relevance=float(min_relevance) if min_relevance is not None else None,
     )
     sources = [c.to_source() for c in result.chunks]
+    # End the read transaction so the pooled connection is not held for the whole
+    # generation; the session takes a fresh one when the answer is saved.
+    await session.commit()
     yield ChatEvent("sources", {"sources": sources, "timings_ms": result.timings_ms})
 
     text_parts: list[str] = []
     usage: dict[str, Any] = {}
     error: dict[str, Any] | None = None
 
-    if not result.chunks:
-        text_parts.append(settings.no_answer_message)
-        yield ChatEvent("delta", {"text": settings.no_answer_message})
-        usage = {"model": None, "reason": "no_relevant_content"}
-    else:
-        provider, model = resolve_model(collection)
-        generator = get_generator(provider)
-        first_token_at: float | None = None
-        async for event in generator.stream(
-            question=req.message,
-            chunks=result.chunks,
-            history=history,
-            instructions=collection.instructions,
-            model=model,
-        ):
-            if event.type == "delta":
-                if first_token_at is None:
-                    first_token_at = time.perf_counter()
-                text_parts.append(event.text)
-                yield ChatEvent("delta", {"text": event.text})
-            elif event.type == "done":
-                usage = event.data
-            elif event.type == "error":
-                error = event.data
-        if first_token_at is not None:
-            usage["ttft_ms"] = int((first_token_at - started) * 1000)
+    try:
+        if not result.chunks:
+            text_parts.append(settings.no_answer_message)
+            yield ChatEvent("delta", {"text": settings.no_answer_message})
+            usage = {"model": None, "reason": "no_relevant_content"}
+        else:
+            provider, model = resolve_model(collection)
+            generator = get_generator(provider)
+            first_token_at: float | None = None
+            async for event in generator.stream(
+                question=req.message,
+                chunks=result.chunks,
+                history=history,
+                instructions=collection.instructions,
+                model=model,
+            ):
+                if event.type == "delta":
+                    if first_token_at is None:
+                        first_token_at = time.perf_counter()
+                    text_parts.append(event.text)
+                    yield ChatEvent("delta", {"text": event.text})
+                elif event.type == "done":
+                    usage = event.data
+                elif event.type == "error":
+                    error = event.data
+            if first_token_at is not None:
+                usage["ttft_ms"] = int((first_token_at - started) * 1000)
+
+    except BaseException:
+        # The client went away mid-answer (disconnect, Stop button, shutdown): keep
+        # what was already written instead of losing the whole turn. The save runs as
+        # its own task on its own session, because the cancellation that brought us
+        # here repeats at every await and the request session may close under us.
+        if text_parts:
+            save = asyncio.create_task(
+                _save_partial(
+                    conversation.id,
+                    content="".join(text_parts),
+                    sources=sources,
+                    usage={**usage, "interrupted": True},
+                    retrieval_ms=result.timings_ms,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                )
+            )
+            _partial_saves.add(save)
+
+            def _done(task: asyncio.Task[None]) -> None:
+                _partial_saves.discard(task)
+                if not task.cancelled() and task.exception() is not None:
+                    log.error("chat.save_partial_failed", error=str(task.exception()))
+
+            save.add_done_callback(_done)
+            # The save task carries on even if this await is cancelled again; the
+            # original error is re-raised below.
+            with suppress(BaseException):
+                await asyncio.shield(save)
+        raise
 
     latency_ms = int((time.perf_counter() - started) * 1000)
     content = "".join(text_parts)
@@ -181,17 +256,15 @@ async def answer(session: AsyncSession, collection: Collection, req: ChatRequest
         yield ChatEvent("error", error)
         return
 
-    assistant = Message(
-        conversation_id=conversation.id,
-        role="assistant",
+    assistant = await _save_assistant(
+        session,
+        conversation,
         content=content,
         sources=sources,
-        usage={**usage, "retrieval_ms": result.timings_ms},
+        usage=usage,
+        retrieval_ms=result.timings_ms,
         latency_ms=latency_ms,
     )
-    session.add(assistant)
-    conversation.updated_at = func.now()  # bump for "recent conversations"
-    await session.commit()
 
     done = {
         "message_id": str(assistant.id),

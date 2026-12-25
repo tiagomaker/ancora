@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
@@ -36,6 +37,17 @@ without storing Ancora's ids on your side.
 """
 
 
+def _error_response(conversation_id: str | None) -> JSONResponse:
+    return JSONResponse(
+        {
+            "detail": "Something went wrong answering.",
+            "code": "internal",
+            "conversation_id": conversation_id,
+        },
+        status_code=status.HTTP_502_BAD_GATEWAY,
+    )
+
+
 @router.post(
     "/chat",
     response_model=ChatOut,
@@ -59,16 +71,20 @@ async def chat(collection_id: uuid.UUID, body: ChatIn, session: SessionDep, prin
         first = await anext(events)
     except ConversationNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.") from None
+    except Exception:
+        log.exception("chat.failed")
+        return _error_response(None)
 
     if body.stream:
 
         async def stream() -> AsyncIterator[bytes]:
             yield sse(first.type, first.data)
             try:
-                async for event in events:
-                    if event.type == "sources" and not body.include_sources:
-                        continue
-                    yield sse(event.type, event.data)
+                async with aclosing(events):
+                    async for event in events:
+                        if event.type == "sources" and not body.include_sources:
+                            continue
+                        yield sse(event.type, event.data)
             except Exception:
                 log.exception("chat.stream_failed")
                 yield sse("error", {"code": "internal", "message": "Something went wrong answering."})
@@ -83,22 +99,29 @@ async def chat(collection_id: uuid.UUID, body: ChatIn, session: SessionDep, prin
     parts: list[str] = []
     sources: list[dict[str, Any]] = []
     done: dict[str, Any] = {}
-    async for event in events:
-        if event.type == "delta":
-            parts.append(event.data["text"])
-        elif event.type == "sources":
-            sources = event.data["sources"]
-        elif event.type == "done":
-            done = event.data
-        elif event.type == "error":
-            return JSONResponse(
-                {
-                    "detail": event.data.get("message"),
-                    "code": event.data.get("code"),
-                    "conversation_id": conversation_id,
-                },
-                status_code=status.HTTP_502_BAD_GATEWAY,
-            )
+    try:
+        async with aclosing(events):
+            async for event in events:
+                if event.type == "delta":
+                    parts.append(event.data["text"])
+                elif event.type == "sources":
+                    sources = event.data["sources"]
+                elif event.type == "done":
+                    done = event.data
+                elif event.type == "error":
+                    return JSONResponse(
+                        {
+                            "detail": event.data.get("message"),
+                            "code": event.data.get("code"),
+                            "conversation_id": conversation_id,
+                        },
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                    )
+    except Exception:
+        # Same shape the streaming path sends as an error event, instead of a bare 500
+        # when something outside the generator fails (retrieval, saving, ...).
+        log.exception("chat.failed")
+        return _error_response(conversation_id)
     return ChatOut(
         answer="".join(parts),
         conversation_id=uuid.UUID(conversation_id),

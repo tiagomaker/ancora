@@ -60,8 +60,9 @@ async def revoke_key(key_id: uuid.UUID, session: SessionDep) -> None:
     row = await session.get(ApiKey, key_id)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "API key not found.")
-    row.revoked_at = datetime.now(UTC)
-    await session.commit()
+    if row.revoked_at is None:  # revoking twice keeps the first revocation time
+        row.revoked_at = datetime.now(UTC)
+        await session.commit()
 
 
 @router.get("/webhooks/events", summary="Events a webhook can subscribe to")

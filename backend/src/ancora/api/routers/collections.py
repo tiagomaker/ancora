@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -72,7 +72,16 @@ async def list_collections(session: SessionDep, principal: PrincipalDep) -> list
     status_code=status.HTTP_201_CREATED,
     dependencies=[require("collections:write")],
 )
-async def create_collection(body: CollectionCreate, session: SessionDep) -> CollectionOut:
+async def create_collection(
+    body: CollectionCreate, session: SessionDep, principal: PrincipalDep
+) -> CollectionOut:
+    if principal.collection_ids is not None:
+        # A restricted key would create a collection outside its own allowlist, one it
+        # then cannot see, and letting it grant itself access would defeat the list.
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "This key is restricted to specific collections and cannot create new ones.",
+        )
     collection = Collection(
         name=body.name,
         description=body.description,
