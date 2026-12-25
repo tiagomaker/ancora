@@ -414,3 +414,68 @@ async def test_feedback_stays_inside_the_collection(client):
     assert r.status_code == 404
     r = await client.post(f"/v1/collections/{other}/{path}", json={"value": 1}, headers=ADMIN)
     assert r.status_code == 200 and r.json()["feedback"] == 1
+
+
+async def test_revoking_a_key_twice_keeps_the_first_time(client):
+    r = await client.post("/v1/api-keys", json={"name": "twice", "scopes": ["read"]}, headers=ADMIN)
+    key_id = r.json()["id"]
+    assert (await client.delete(f"/v1/api-keys/{key_id}", headers=ADMIN)).status_code == 204
+    first = next(k for k in (await client.get("/v1/api-keys", headers=ADMIN)).json() if k["id"] == key_id)
+    assert first["revoked_at"] is not None
+    assert (await client.delete(f"/v1/api-keys/{key_id}", headers=ADMIN)).status_code == 204
+    second = next(k for k in (await client.get("/v1/api-keys", headers=ADMIN)).json() if k["id"] == key_id)
+    assert second["revoked_at"] == first["revoked_at"]
+
+
+async def test_restricted_key_cannot_create_a_collection(client):
+    cid = await _collection(client, "Allowed")
+    r = await client.post(
+        "/v1/api-keys",
+        json={"name": "maker", "scopes": ["collections:write", "read"], "collection_ids": [cid]},
+        headers=ADMIN,
+    )
+    scoped = {"X-API-Key": r.json()["key"]}
+    r = await client.post("/v1/collections", json={"name": "Invisible"}, headers=scoped)
+    assert r.status_code == 403
+
+
+async def test_processing_document_cannot_reprocess_or_delete(client, monkeypatch):
+    from ancora.db.models import Document, DocumentStatus
+    from ancora.db.session import session_scope
+    from ancora.services import queue
+
+    async def no_enqueue(document_id):
+        return None
+
+    monkeypatch.setattr(queue, "enqueue_ingestion", no_enqueue)
+    cid = await _collection(client, "Guards")
+    r = await _upload(client, cid)
+    doc = r.json()[0]["document"]
+    assert doc["status"] == "queued"
+
+    import uuid
+
+    async with session_scope() as session:
+        row = await session.get(Document, uuid.UUID(doc["id"]))
+        row.status = DocumentStatus.PROCESSING
+    r = await client.post(f"/v1/collections/{cid}/documents/{doc['id']}/reprocess", headers=ADMIN)
+    assert r.status_code == 409
+    r = await client.delete(f"/v1/collections/{cid}/documents/{doc['id']}", headers=ADMIN)
+    assert r.status_code == 409
+
+
+async def test_chat_without_stream_reports_errors_as_502(client, monkeypatch):
+    from ancora.services import chat as chat_service
+
+    async def broken_retrieve(*args, **kwargs):
+        raise RuntimeError("search is down")
+
+    cid = await _collection(client, "Broken")
+    await _upload(client, cid)
+    monkeypatch.setattr(chat_service, "retrieve", broken_retrieve)
+    r = await client.post(
+        f"/v1/collections/{cid}/chat", json={"message": "garrafa?", "stream": False}, headers=ADMIN
+    )
+    assert r.status_code == 502, r.text
+    assert r.json()["code"] == "internal"
+    assert r.json()["conversation_id"]

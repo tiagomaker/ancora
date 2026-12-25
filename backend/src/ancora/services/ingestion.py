@@ -12,6 +12,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 
 from ancora.config import get_settings
 from ancora.db.models import Chunk, Document, DocumentStatus
@@ -103,20 +104,27 @@ async def ingest_document(document_id: uuid.UUID) -> dict[str, object]:
     for start in range(0, total, batch):
         part = chunks[start : start + batch]
         vectors = await embedder.embed_passages([c.content for c in part])
-        async with session_scope() as session:
-            session.add_all(
-                Chunk(
-                    document_id=doc.id,
-                    collection_id=doc.collection_id,
-                    ordinal=c.ordinal,
-                    content=c.content,
-                    page_start=c.page_start,
-                    page_end=c.page_end,
-                    embedding=vector,
-                    meta={},
+        try:
+            async with session_scope() as session:
+                if await session.get(Document, doc.id) is None:
+                    raise IngestionError("Document was deleted during processing")
+                session.add_all(
+                    Chunk(
+                        document_id=doc.id,
+                        collection_id=doc.collection_id,
+                        ordinal=c.ordinal,
+                        content=c.content,
+                        page_start=c.page_start,
+                        page_end=c.page_end,
+                        embedding=vector,
+                        meta={},
+                    )
+                    for c, vector in zip(part, vectors, strict=True)
                 )
-                for c, vector in zip(part, vectors, strict=True)
-            )
+        except IntegrityError as exc:
+            # Deleted between the check above and the insert: the foreign key kept
+            # the chunks out, and retrying a gone document would never succeed.
+            raise IngestionError("Document was deleted during processing") from exc
         done = min(start + batch, total)
         progress = P_PARSE_END + int((P_EMBED_END - P_PARSE_END) * done / total)
         if progress != last_reported:

@@ -6,7 +6,7 @@ import ReactMarkdown from 'react-markdown'
 import { useNavigate, useParams } from 'react-router-dom'
 import remarkGfm from 'remark-gfm'
 import { EmptyState, Skeleton } from '../components/ui'
-import { api, PROVIDER_LABELS, streamPost, type ConversationDetail, type Provider, type ServerInfo, type Source } from '../lib/api'
+import { api, PROVIDER_LABELS, randomId, streamPost, type ConversationDetail, type Provider, type ServerInfo, type Source } from '../lib/api'
 import { useCollection } from './CollectionLayout'
 
 type Phase = 'searching' | 'writing' | 'done' | 'error'
@@ -35,6 +35,8 @@ export function ChatPage() {
   const bottom = useRef<HTMLDivElement>(null)
   // The conversation this page created while streaming; avoids reloading it from the server.
   const ownConversation = useRef<string | null>(null)
+  // The conversation whose history is already in `turns`. It's copied once; later refetches are ignored.
+  const [loaded, setLoaded] = useState<string | null>(null)
 
   const history = useQuery({
     queryKey: ['conversation', conversationId],
@@ -42,15 +44,19 @@ export function ChatPage() {
     enabled: !!conversationId && conversationId !== ownConversation.current,
   })
 
+  const loadingHistory = !!conversationId && conversationId !== ownConversation.current && loaded !== conversationId
+
   useEffect(() => {
-    if (!conversationId) {
-      setTurns([])
-      ownConversation.current = null
-    }
+    if (conversationId && conversationId === ownConversation.current) return
+    setTurns([])
+    setLoaded(null)
+    ownConversation.current = null
   }, [conversationId])
 
   useEffect(() => {
-    if (history.data) {
+    // Wait for any refetch to settle, so an outdated cached copy isn't the one that sticks.
+    if (conversationId && loadingHistory && !busy && history.data && !history.isFetching) {
+      setLoaded(conversationId)
       setTurns(
         history.data.messages.map((m) => ({
           key: m.id,
@@ -64,7 +70,7 @@ export function ChatPage() {
         })),
       )
     }
-  }, [history.data])
+  }, [conversationId, loadingHistory, busy, history.data, history.isFetching])
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -75,13 +81,13 @@ export function ChatPage() {
 
   const send = async (text: string) => {
     const message = text.trim()
-    if (!message || busy) return
+    if (!message || busy || loadingHistory) return
     setInput('')
     setBusy(true)
     setTurns((list) => [
       ...list,
-      { key: crypto.randomUUID(), role: 'user', content: message },
-      { key: crypto.randomUUID(), role: 'assistant', content: '', phase: 'searching' },
+      { key: randomId(), role: 'user', content: message },
+      { key: randomId(), role: 'assistant', content: '', phase: 'searching' },
     ])
     const controller = new AbortController()
     abort.current = controller
@@ -111,6 +117,7 @@ export function ChatPage() {
     } finally {
       setBusy(false)
       abort.current = null
+      queryClient.invalidateQueries({ queryKey: ['conversation'] })
       queryClient.invalidateQueries({ queryKey: ['conversations', collection.id] })
       queryClient.invalidateQueries({ queryKey: ['collection', collection.id] })
     }
@@ -132,14 +139,14 @@ export function ChatPage() {
     )
   }
 
-  const empty = turns.length === 0 && !history.isFetching
+  const empty = turns.length === 0 && !loadingHistory
   const noDocs = collection.stats.ready === 0
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-6 py-8">
-          {history.isFetching && turns.length === 0 && (
+          {loadingHistory && turns.length === 0 && (
             <div className="space-y-6">
               <Skeleton className="ml-auto h-10 w-1/2" />
               <Skeleton className="h-24 w-4/5" />
@@ -213,7 +220,7 @@ export function ChatPage() {
               <Square className="size-3.5 fill-current" />
             </button>
           ) : (
-            <button className="btn-signal h-11 w-11 p-0" disabled={!input.trim()} aria-label="Send">
+            <button className="btn-signal h-11 w-11 p-0" disabled={!input.trim() || loadingHistory} aria-label="Send">
               <ArrowUp className="size-5" />
             </button>
           )}

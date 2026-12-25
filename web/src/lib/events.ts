@@ -1,7 +1,7 @@
 // Live document progress: one SSE connection per collection, merged into the query cache
 // so every list and counter updates without polling.
 
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { streamGet, type Doc, type Page } from './api'
 
@@ -27,15 +27,18 @@ export function useCollectionEvents(collectionId: string | undefined): LiveState
           for await (const { event, data } of events) {
             if (event === 'ping') continue
             if (event === 'document.progress') {
-              queryClient.setQueriesData<Page<Doc>>({ queryKey: ['documents', collectionId] }, (old) =>
+              queryClient.setQueriesData<InfiniteData<Page<Doc>>>({ queryKey: ['documents', collectionId] }, (old) =>
                 old
                   ? {
                       ...old,
-                      items: old.items.map((d) =>
-                        d.id === data.document_id
-                          ? { ...d, status: data.status, stage: data.stage, progress: data.progress, error: data.error ?? d.error }
-                          : d,
-                      ),
+                      pages: old.pages.map((p) => ({
+                        ...p,
+                        items: p.items.map((d) =>
+                          d.id === data.document_id
+                            ? { ...d, status: data.status, stage: data.stage, progress: data.progress, error: data.error ?? d.error }
+                            : d,
+                        ),
+                      })),
                     }
                   : old,
               )

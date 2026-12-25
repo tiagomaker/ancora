@@ -190,6 +190,8 @@ async def reprocess_document(
 ) -> DocumentOut:
     doc = await _get_doc(collection_id, document_id, session, principal)
     if doc.status == DocumentStatus.PROCESSING:
+        # Processing also covers a job waiting for its deferred retry. A queued
+        # document may reprocess: that is how it recovers if its job was lost.
         raise HTTPException(status.HTTP_409_CONFLICT, "The document is being processed.")
     doc.status, doc.stage, doc.progress, doc.error = DocumentStatus.QUEUED, "queued", 0, None
     await session.commit()
@@ -215,6 +217,10 @@ async def delete_document(
     collection_id: uuid.UUID, document_id: uuid.UUID, session: SessionDep, principal: PrincipalDep
 ) -> None:
     doc = await _get_doc(collection_id, document_id, session, principal)
+    if doc.status == DocumentStatus.PROCESSING:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "The document is being processed. Wait for it to finish to delete it."
+        )
     key = doc.storage_key
     await session.delete(doc)
     await session.commit()

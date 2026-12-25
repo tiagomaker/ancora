@@ -1,12 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { MessagesSquare, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Link } from 'react-router-dom'
 import remarkGfm from 'remark-gfm'
-import { EmptyState, Skeleton } from '../components/ui'
-import { api, timeAgo, type Conversation, type ConversationDetail, type Page } from '../lib/api'
+import { EmptyState, LoadMore, Skeleton } from '../components/ui'
+import { api, mergePages, nextOffset, timeAgo, type Conversation, type ConversationDetail, type Page } from '../lib/api'
 import { useCollection } from './CollectionLayout'
 
 const CHANNELS = ['all', 'web', 'api', 'whatsapp']
@@ -16,14 +16,17 @@ export function ConversationsPage() {
   const [channel, setChannel] = useState('all')
   const [selected, setSelected] = useState<string | null>(null)
 
-  const list = useQuery({
+  const list = useInfiniteQuery({
     queryKey: ['conversations', collection.id, channel],
-    queryFn: () =>
+    queryFn: ({ pageParam }) =>
       api<Page<Conversation>>(
-        `/v1/collections/${collection.id}/conversations?limit=100${channel !== 'all' ? `&channel=${channel}` : ''}`,
+        `/v1/collections/${collection.id}/conversations?limit=100&offset=${pageParam}${channel !== 'all' ? `&channel=${channel}` : ''}`,
       ),
+    initialPageParam: 0,
+    getNextPageParam: nextOffset,
     refetchInterval: 15_000,
   })
+  const conversations = mergePages(list.data?.pages)
 
   return (
     <div className="grid h-full md:grid-cols-[minmax(260px,340px)_1fr]">
@@ -52,7 +55,7 @@ export function ConversationsPage() {
                 <Skeleton className="mt-2 h-3 w-1/3" />
               </li>
             ))}
-          {list.data?.items.map((c) => (
+          {conversations.map((c) => (
             <li key={c.id}>
               <button
                 onClick={() => setSelected(c.id)}
@@ -67,7 +70,14 @@ export function ConversationsPage() {
               </button>
             </li>
           ))}
-          {list.data?.items.length === 0 && <li className="p-6 text-center text-sm text-muted">No conversations here yet.</li>}
+          {list.data && conversations.length === 0 && (
+            <li className="p-6 text-center text-sm text-muted">No conversations here yet.</li>
+          )}
+          {list.hasNextPage && (
+            <li>
+              <LoadMore query={list} />
+            </li>
+          )}
         </ul>
       </aside>
       <section className="min-h-0 overflow-y-auto max-md:hidden">

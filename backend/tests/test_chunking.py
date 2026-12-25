@@ -35,3 +35,11 @@ def test_overlap_must_be_smaller_than_size():
 
     with pytest.raises(ValueError):
         chunk_document(ParsedDocument([Page(None, "x")]), size=10, overlap=10)
+
+
+def test_overlap_from_previous_page_keeps_page_start():
+    pages = [Page(n, " ".join(f"p{n}w{i}" for i in range(60))) for n in range(1, 7)]
+    for chunk in chunk_document(ParsedDocument(pages), size=100, overlap=50):
+        numbers = [int(w[1]) for w in chunk.content.split() if w.startswith("p") and "w" in w]
+        assert chunk.page_start == min(numbers)
+        assert chunk.page_end == max(numbers)

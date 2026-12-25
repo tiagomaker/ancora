@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, KeyRound, Plus, Trash2, Webhook as WebhookIcon } from 'lucide-react'
 import { useState } from 'react'
 import { EmptyState, Field, Modal, Skeleton, Spinner, useToast } from '../components/ui'
-import { api, ApiError, timeAgo, type ApiKey, type Collection, type Webhook } from '../lib/api'
+import { api, ApiError, copyText, timeAgo, type ApiKey, type Collection, type Webhook } from '../lib/api'
 
 export function IntegrationsPage() {
   return (
@@ -25,8 +25,8 @@ function CopyButton({ text }: { text: string }) {
   return (
     <button
       className="btn-quiet px-2 py-1 text-xs"
-      onClick={() => {
-        navigator.clipboard.writeText(text)
+      onClick={async () => {
+        if (!(await copyText(text))) return
         setDone(true)
         setTimeout(() => setDone(false), 1500)
       }}

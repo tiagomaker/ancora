@@ -24,16 +24,17 @@ function authHeaders(): Record<string, string> {
   return key ? { Authorization: `Bearer ${key}` } : {}
 }
 
+/** The API's `detail`: a string, or a list of validation errors (422). */
+function detailMessage(body: unknown, fallback: string): string {
+  const detail = (body as { detail?: unknown } | null)?.detail
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) return detail.map((d: { msg: string }) => d.msg).join('; ')
+  return fallback
+}
+
 async function errorFrom(res: Response): Promise<ApiError> {
-  let message = `Request failed (${res.status})`
-  try {
-    const body = await res.json()
-    if (typeof body.detail === 'string') message = body.detail
-    else if (Array.isArray(body.detail)) message = body.detail.map((d: { msg: string }) => d.msg).join('; ')
-  } catch {
-    /* not JSON */
-  }
-  return new ApiError(res.status, message)
+  const body: unknown = await res.json().catch(() => null) // not JSON
+  return new ApiError(res.status, detailMessage(body, `Request failed (${res.status})`))
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -92,6 +93,17 @@ export interface Page<T> {
   total: number
   limit: number
   offset: number
+}
+
+/** `getNextPageParam` for infinite queries over a `Page`. */
+export function nextOffset(page: Page<unknown>): number | undefined {
+  const next = page.offset + page.items.length
+  return page.items.length > 0 && next < page.total ? next : undefined
+}
+
+/** All loaded items. Rows can shift between pages while loading, so repeats are dropped. */
+export function mergePages<T extends { id: string }>(pages: Page<T>[] = []): T[] {
+  return [...new Map(pages.flatMap((p) => p.items).map((item) => [item.id, item] as const)).values()]
 }
 
 export interface Source {
@@ -254,7 +266,7 @@ export function uploadFile(
         body = {}
       }
       if (xhr.status >= 200 && xhr.status < 300) resolve(body[0])
-      else reject(new ApiError(xhr.status, typeof body.detail === 'string' ? body.detail : `Upload failed (${xhr.status})`))
+      else reject(new ApiError(xhr.status, detailMessage(body, `Upload failed (${xhr.status})`)))
     }
     xhr.onerror = () => reject(new ApiError(0, 'Network error during upload'))
     xhr.onabort = () => reject(new ApiError(0, 'Upload cancelled'))
@@ -263,6 +275,38 @@ export function uploadFile(
     xhr.send(form)
   })
   return { promise, abort: () => xhr.abort() }
+}
+
+// --- Browser helpers that also work over plain http, where some APIs are missing ----------
+
+export function randomId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Copies text and reports whether it worked. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    /* unavailable or denied: use the older way below */
+  }
+  const focused = document.activeElement
+  const area = document.createElement('textarea')
+  area.value = text
+  area.style.position = 'fixed'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  area.select()
+  try {
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    area.remove()
+    if (focused instanceof HTMLElement) focused.focus()
+  }
 }
 
 // --- Formatting helpers ------------------------------------------------------------------

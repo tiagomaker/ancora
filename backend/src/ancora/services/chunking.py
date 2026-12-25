@@ -41,28 +41,33 @@ def _split(text: str, size: int, separators: list[str]) -> list[str]:
     return [text[k : k + size] for k in range(0, len(text), size)]
 
 
-def _merge(pieces: list[str], size: int, overlap: int) -> list[str]:
-    """Greedily pack pieces into chunks of up to `size`, carrying `overlap` chars forward."""
-    chunks: list[str] = []
-    current: list[str] = []
+def _merge(pieces: list[str], size: int, overlap: int) -> list[tuple[str, int]]:
+    """Greedily pack pieces into chunks of up to `size`, carrying `overlap` chars forward.
+
+    Each chunk comes with the index of its first piece, so the caller can map the chunk
+    back to its position in the original text (the overlap tail belongs to earlier text
+    than the piece that triggered the new chunk).
+    """
+    chunks: list[tuple[str, int]] = []
+    current: list[tuple[int, str]] = []
     length = 0
-    for piece in pieces:
+    for index, piece in enumerate(pieces):
         if length + len(piece) > size and current:
-            chunks.append("".join(current).strip())
+            chunks.append(("".join(p for _, p in current), current[0][0]))
             # keep a tail of the previous chunk as context for the next one
-            tail: list[str] = []
+            tail: list[tuple[int, str]] = []
             tail_len = 0
             for prev in reversed(current):
-                if tail_len + len(prev) > overlap:
+                if tail_len + len(prev[1]) > overlap:
                     break
                 tail.insert(0, prev)
-                tail_len += len(prev)
+                tail_len += len(prev[1])
             current, length = tail, tail_len
-        current.append(piece)
+        current.append((index, piece))
         length += len(piece)
     if current:
-        chunks.append("".join(current).strip())
-    return [c for c in chunks if c]
+        chunks.append(("".join(p for _, p in current), current[0][0]))
+    return [(text, start) for text, start in chunks if text.strip()]
 
 
 _PAGE_MARK = "\u0000PAGE:{}\u0000"
@@ -80,22 +85,36 @@ def chunk_document(doc: ParsedDocument, size: int = 1200, overlap: int = 200) ->
         marked.append(mark + page.text)
     text = "\n\n".join(marked)
 
-    raw_chunks = _merge(_split(text, size, _SEPARATORS), size, overlap)
+    pieces = _split(text, size, _SEPARATORS)
+    offsets: list[int] = []
+    position = 0
+    for piece in pieces:
+        offsets.append(position)
+        position += len(piece)
+    marks = [(m.start(), int(m.group(1))) for m in _PAGE_RE.finditer(text)]
+
+    def page_at(offset: int) -> int | None:
+        page: int | None = None
+        for mark_offset, number in marks:
+            if mark_offset > offset:
+                break
+            page = number
+        return page
 
     chunks: list[TextChunk] = []
-    last_page: int | None = None
-    for raw in raw_chunks:
-        pages = [int(n) for n in _PAGE_RE.findall(raw)]
-        content = _PAGE_RE.sub("", raw).strip()
+    for raw, first_piece in _merge(pieces, size, overlap):
+        # Also drop a marker fragment left when a hard size split cut through a marker.
+        content = _PAGE_RE.sub("", raw)
+        if "\u0000" in content[-12:]:
+            content = re.sub(r"\u0000[^\u0000]*$", "", content)
+        if "\u0000" in content[:12]:
+            content = re.sub(r"^[^\u0000]*\u0000", "", content)
+        content = content.strip()
         if not content:
-            if pages:
-                last_page = pages[-1]
             continue
-        # A chunk that starts mid-page belongs to the page whose marker came before it.
-        starts_with_mark = raw.lstrip().startswith("\u0000PAGE:")
-        start = pages[0] if pages and starts_with_mark else (last_page or (pages[0] if pages else None))
-        end = pages[-1] if pages else start
-        chunks.append(TextChunk(len(chunks), content, start, end))
-        if pages:
-            last_page = pages[-1]
+        start_offset = offsets[first_piece] + (len(raw) - len(raw.lstrip()))
+        end_offset = offsets[first_piece] + len(raw.rstrip())
+        start = page_at(start_offset)
+        end = page_at(max(start_offset, end_offset - 1))
+        chunks.append(TextChunk(len(chunks), content, start, end if end is not None else start))
     return chunks
