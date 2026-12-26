@@ -13,6 +13,24 @@ def test_csv_rows_become_self_describing_lines():
     assert doc.meta["rows"] == 2
 
 
+def test_csv_escaped_quote_after_sniff_window():
+    rows = ["sku,name,note"]
+    rows += [f"A{i},Item number {i},plain note here" for i in range(200)]
+    rows.append('B1,"He said ""hello, world"" loudly",tail')
+    text = "\n".join(rows) + "\n"
+    assert text.index('""') > 4096
+    doc = parse(text.encode(), "catalog.csv")
+    assert 'sku: B1; name: He said "hello, world" loudly; note: tail' in doc.text
+    assert doc.meta["rows"] == 201
+
+
+def test_csv_semicolon_without_quotes_still_sniffed():
+    data = b"sku;name;price\nA1;Blue shoe;99.90\nB2;Red cap;29.00\n"
+    doc = parse(data, "catalog.csv")
+    assert "sku: A1; name: Blue shoe; price: 99.90" in doc.text
+    assert "sku: B2; name: Red cap; price: 29.00" in doc.text
+
+
 def test_json_records():
     doc = parse(b'[{"name": "Lamp", "price": 10}]', "items.json")
     assert "name: Lamp; price: 10" in doc.text
