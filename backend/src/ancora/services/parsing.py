@@ -189,7 +189,10 @@ def _parse_csv(data: bytes) -> ParsedDocument:
         dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
     except csv.Error:
         dialect = csv.excel
-    reader = csv.reader(io.StringIO(text), dialect)
+    # The sniffer only sees the first 4096 chars: if no escaped quote appears
+    # there it reports doublequote=False, and a later "" would split the field.
+    # Keep the sniffed delimiter, but always honour RFC 4180 doubled quotes.
+    reader = csv.reader(io.StringIO(text), dialect, doublequote=True)
     rows = list(reader)
     if not rows:
         return ParsedDocument([])
